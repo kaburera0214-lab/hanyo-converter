@@ -974,9 +974,12 @@ def job_stock_adjust(job, budget):
 
     商品マスタ一括登録の zaiko_su は「加算/減算値」で、上書きではない（NEマニュアル 8588 No.51・12616、2026-11-30 確認）。
     送るのは syohin_code・zaiko_su・nyusyukko_riyu だけ。NEに無いコード・フリー在庫を超える減算が1件でもあれば何も送らない。
-    二重に減らさないため、通信エラーやタイムアウトでも自動では送り直さない（読み直した在庫数を結果に書く）。
+    expect（ドライランで見た在庫数）と今の在庫数が違っても何も送らない。結果をドライブに書けずに同じ指示が
+    もう一度実行されても、在庫数が変わっているので二重に減らない。通信エラーやタイムアウトでも自動では送り直さない（読み直した在庫数を結果に書く）。
     """
-    items = [{"code": str(i["code"]).strip(), "delta": int(i["delta"])} for i in job.get("items") or []]
+    dry = bool(job.get("dry_run"))
+    items = [{"code": str(i["code"]).strip(), "delta": int(i["delta"]),
+              "expect": None if dry else int(i["expect"])} for i in job.get("items") or []]
     reason = str(job.get("reason") or "").strip()
     if not items or len(items) > STOCK_MAX_ITEMS:
         raise ValueError("items は1〜{}件です".format(STOCK_MAX_ITEMS))
@@ -1001,8 +1004,12 @@ def job_stock_adjust(job, budget):
     if short:
         return {"ok": False, "error": "short", "detail": "フリー在庫を超える減算です", "codes": short,
                 "before": before}
-    if job.get("dry_run"):
+    if dry:
         return {"ok": True, "dry_run": True, "before": before}
+    moved = [i["code"] for i in items if int(before[i["code"]]["stock_quantity"]) != i["expect"]]
+    if moved:
+        return {"ok": False, "error": "moved", "detail": "在庫数が確認時から変わっています", "codes": moved,
+                "before": before}
     data = goods.build_csv([{"syohin_code": i["code"], "zaiko_su": i["delta"], "nyusyukko_riyu": reason}
                             for i in items])
     res = budget.call("api_v1_master_goods/upload", {"data_type": "csv", "data": data, "wait_flag": "1"})

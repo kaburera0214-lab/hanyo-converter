@@ -24,7 +24,7 @@ class Fake:
         return {"data": [{"que_id": "9", "que_status_id": "2", "que_message": ""}]}
 
 
-JOB = {"items": [{"code": "kA1", "delta": -1}, {"code": "kA2", "delta": -1}], "reason": "在庫調整"}
+JOB = {"items": [{"code": "kA1", "delta": -1, "expect": 6}, {"code": "kA2", "delta": -1, "expect": 6}], "reason": "在庫調整"}
 
 
 @pytest.fixture(autouse=True)
@@ -47,17 +47,23 @@ def test_dry_run_sends_nothing():
 
 def test_missing_or_short_stops_everything():
     f = Fake()
-    out = w.job_stock_adjust({**JOB, "items": JOB["items"] + [{"code": "nai", "delta": -1}]}, f)
+    out = w.job_stock_adjust({**JOB, "items": JOB["items"] + [{"code": "nai", "delta": -1, "expect": 6}]}, f)
     assert out["error"] == "missing" and not f.sent
     f = Fake(free=0)
     assert w.job_stock_adjust(JOB, f)["error"] == "short" and not f.sent
 
 
-@pytest.mark.parametrize("bad", [{"items": []}, {"reason": ""}, {"items": [{"code": "kA1", "delta": 0}]},
-                                 {"items": [{"code": "kA1", "delta": -21}]},
-                                 {"items": [{"code": "kA1", "delta": -1}, {"code": "KA1", "delta": -1}]}])
+@pytest.mark.parametrize("bad", [{"items": []}, {"reason": ""}, {"items": [{"code": "kA1", "delta": 0, "expect": 6}]},
+                                 {"items": [{"code": "kA1", "delta": -21, "expect": 6}]},
+                                 {"items": [{"code": "kA1", "delta": -1, "expect": 6}, {"code": "KA1", "delta": -1, "expect": 6}]}])
 def test_bad_input_is_rejected(bad):
     f = Fake()
     with pytest.raises(ValueError):
         w.job_stock_adjust({**JOB, **bad}, f)
     assert not f.sent
+
+
+def test_same_job_twice_does_not_reduce_twice():
+    f = Fake()
+    assert w.job_stock_adjust(JOB, f)["ok"]
+    assert w.job_stock_adjust(JOB, f)["error"] == "moved" and len(f.sent) == 1
