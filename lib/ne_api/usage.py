@@ -35,6 +35,9 @@ ONEOFF_MARK = "#単発"
 PACE_FROM_DAY = 5        # 月の5日目からペースで見る（月初は1日の多寡で外れやすい）
 TOOL_OVER_RATIO = 1.5    # 割り振りのペースの1.5倍を超えたツールを知らせる
 TOOL_OVER_MIN = 20       # ただし超過が20回未満なら知らせない（小さい数の揺れで鳴らさない）
+DAY_OVER_RATIO = 1.5     # 日ごと：想定の1.5倍を超えた日を翌日に知らせる
+DAY_OVER_MIN = 10        # ただし想定との差が10回未満なら知らせない
+DAY_LOOKBACK = 3         # 何日前までさかのぼって見るか（見張りを入れた日に古い日をまとめて鳴らさない）
 
 _caller = {"name": "", "oneoff": None}
 
@@ -135,7 +138,10 @@ def merge(data, pending, now=None):
     if data.get("month") != month:
         data = {"month": month, "calls": 0, "bytes": 0,
                 "prev_month": data.get("month"), "prev_calls": data.get("calls", 0),
-                "prev_by": data.get("by", {})}
+                "prev_by": data.get("by", {}),
+                # 月末日の分を翌月1日に日ごとの見張りで見るため、先月の日ごとの内訳と見た日を持ち越す
+                "prev_days": data.get("days", {}),
+                "daily_checked": list(data.get("daily_checked") or [])[-7:]}
     data["calls"] = int(data.get("calls", 0)) + int(pending.get("calls", 0))
     data["bytes"] = int(data.get("bytes", 0)) + int(pending.get("bytes", 0))
     by = dict(data.get("by") or {})
@@ -232,6 +238,78 @@ def pace_alerts(data, now=None):
     return out
 
 
+# ---------- 日ごとの予実（純関数・テスト対象。2026-12-02〜） ----------
+
+def _day_counts(data, day_str):
+    days = data.get("days") or {}
+    if day_str in days:
+        return days[day_str]
+    return (data.get("prev_days") or {}).get(day_str, {})
+
+
+def daily_report(data, d):
+    """日付 d の想定（budget_plan.daily_plan）と実績。
+    返り値: {date, plan, actual, routine, oneoff, unknown, tools:[{tool, plan, actual, over}], unknown_callers}"""
+    counts = _day_counts(data, d.strftime("%Y-%m-%d"))
+    per_tool, oneoff, unknown, unknown_callers = {}, 0, 0, {}
+    for key, n in counts.items():
+        caller, is_oneoff = split_key(key)
+        kind = budget_plan.classify(caller, is_oneoff)
+        if kind == "routine":
+            t = budget_plan.tool_of(caller)
+            per_tool[t] = per_tool.get(t, 0) + n
+        elif kind == "oneoff":
+            oneoff += n
+        else:
+            unknown += n
+            unknown_callers[caller] = unknown_callers.get(caller, 0) + n
+    tools = []
+    for t in budget_plan.ROUTINE:
+        plan = budget_plan.daily_plan(t, d)
+        actual = per_tool.get(t, 0)
+        tools.append({"tool": t, "plan": round(plan, 1), "actual": actual,
+                      "over": actual > plan * DAY_OVER_RATIO and actual - plan >= DAY_OVER_MIN})
+    routine = sum(per_tool.values())
+    return {"date": d.strftime("%Y-%m-%d"), "plan": round(budget_plan.daily_plan_total(d), 1),
+            "routine": routine, "oneoff": oneoff, "unknown": unknown, "actual": routine + oneoff + unknown,
+            "tools": tools, "unknown_callers": sorted(unknown_callers.items(), key=lambda x: -x[1])}
+
+
+def daily_alerts(data, now=None):
+    """昨日まで（DAY_LOOKBACK 日）の、まだ見ていない日を想定と比べる（純関数・テスト対象）。
+    返り値: [(日付の文字列, 本文 or None)]。本文 None＝想定内（見た印だけ付ける）。
+    鳴らす条件：ルーティンのツールが想定の1.5倍かつ10回以上多い／割り振りに無い呼び出し元がある／
+    単発が1日で単発の枠の1/3を超えた。"""
+    now = now or datetime.datetime.now()
+    checked = set(data.get("daily_checked") or [])
+    out = []
+    for back in range(DAY_LOOKBACK, 0, -1):
+        d = (now - datetime.timedelta(days=back)).date()
+        key = d.strftime("%Y-%m-%d")
+        if key in checked:
+            continue
+        rep = daily_report(data, d)
+        over = [t for t in rep["tools"] if t["over"]]
+        big_oneoff = rep["oneoff"] > budget_plan.ONEOFF_RESERVE / 3
+        if not (over or rep["unknown"] or big_oneoff):
+            out.append((key, None))
+            continue
+        lines = ["・{tool}：{actual}回（想定 {plan}回）".format(**t) for t in over]
+        if rep["unknown"]:
+            lines.append("・割り振りに無い呼び出し元：{}回（{}）→ budget_plan.py の ROUTINE か ONEOFF に書く".format(
+                rep["unknown"], "、".join("{} {}回".format(c, n) for c, n in rep["unknown_callers"][:5])))
+        if big_oneoff:
+            lines.append("・単発（試験・依頼）：{}回（月の枠 {}回の1/3超え）".format(
+                rep["oneoff"], budget_plan.ONEOFF_RESERVE))
+        out.append((key,
+                    "[info][title]🟡【犬飼対応】NE API {} の使用が想定を超えました[/title]"
+                    "この日の合計 {}回（ルーティンの想定 {}回）。\n{}\n"
+                    "次にやること：多いツールのログで、同じ処理の繰り返し・やり直しが無いか見る。"
+                    "使い方が変わったのなら lib/ne_api/budget_plan.py の割り振りを直す。[/info]".format(
+                        key, rep["actual"], rep["plan"], "\n".join(lines))))
+    return out
+
+
 def _maybe_alert(data):
     """使用量が閾値を初めて超えたときだけ外部通知（Chatworkタスク）を送る。
     dataの alerted に到達済みレベル(warn/over)を記録し、月内は同レベルの再送を防ぐ。
@@ -242,6 +320,12 @@ def _maybe_alert(data):
             return   # 通知先未設定 → 既読にしない（後で設定したら通知できるように）
     except Exception:  # noqa: BLE001
         return
+    for day_key, body in daily_alerts(data):
+        try:
+            if body is None or chatwork.create_task(body, limit_days=2, audience=chatwork.ADMIN):
+                data["daily_checked"] = (list(data.get("daily_checked") or []) + [day_key])[-40:]
+        except Exception:  # noqa: BLE001
+            pass
     for mark, body in pace_alerts(data):
         try:
             if chatwork.create_task(body, limit_days=3, audience=chatwork.ADMIN):
@@ -335,3 +419,18 @@ def render(compact=False):
                          "割り振り（月）": None})
         st.caption("内訳（{}日目・このペースだと月 約{}回＝予測）".format(p["day"], p["projected"]))
         st.dataframe(rows, hide_index=True, use_container_width=True)
+        try:
+            data = _read()
+            today = datetime.datetime.now()
+            drows = []
+            for back in range(6, -1, -1):
+                d = (today - datetime.timedelta(days=back)).date()
+                r = daily_report(data, d)
+                drows.append({"日付": r["date"] + ("（今日・途中）" if back == 0 else ""),
+                              "想定（ルーティン）": r["plan"], "実績": r["actual"],
+                              "うち単発・未登録": r["oneoff"] + r["unknown"],
+                              "想定超え": "、".join(t["tool"] for t in r["tools"] if t["over"])})
+            st.caption("日ごとの想定と実績（想定の1.5倍かつ10回以上多い日は、翌日に管理者へChatworkタスク）")
+            st.dataframe(drows, hide_index=True, use_container_width=True)
+        except Exception:  # noqa: BLE001
+            pass

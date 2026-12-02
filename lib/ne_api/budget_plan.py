@@ -27,21 +27,25 @@ FREE_BYTES = 3 * 1024 ** 3
 # 試験・依頼・期間限定に取っておく枠
 ONEOFF_RESERVE = 150
 
-# ルーティン：{名前: {"monthly": 月の見込み回数, "why": 根拠, "measured": 実績で確かめた日 or ""}}
+# ルーティン：{名前: {"monthly": 月の見込み回数, "days": 動く日, "why": 根拠, "measured": 実績で確かめた日 or ""}}
+# days（日ごとの想定に使う。2026-12-02 追加）:
+#   every＝毎日 / weekday＝平日（土日祝以外）/ offday＝土日祝 / sunday＝日曜だけ
+#   日付は記録と同じ時計（Streamlit Cloud・GitHub Actions は UTC）で見る。
+#   1日の想定 ＝ 月の見込み ÷ その月の「動く日」の日数。動かない日の想定は0。
 ROUTINE = {
-    "auth_keepalive": {"monthly": 60, "measured": "",
+    "auth_keepalive": {"monthly": 60, "days": "every", "measured": "",
                        "why": "認可の延命。毎日2回（.github/workflows/auth-keepalive.yml）×最大1回"},
-    "ne_order_rows": {"monthly": 60, "measured": "",
+    "ne_order_rows": {"monthly": 60, "days": "every", "measured": "",
                       "why": "受注明細。毎日1回、差分を1〜2回で取る（ログの実績 1〜2回）"},
-    "ne_stock_io": {"monthly": 60, "measured": "",
+    "ne_stock_io": {"monthly": 60, "days": "every", "measured": "",
                     "why": "入出庫の履歴。毎日1回、1〜2回で取る（ログの実績 1〜2回）"},
-    "ne_master_sync": {"monthly": 40, "measured": "",
+    "ne_master_sync": {"monthly": 40, "days": "sunday", "measured": "",
                        "why": "商品マスタ。毎週日曜1回×10回ほど（件数＋ページ送り）"},
-    "21_📥_入荷登録": {"monthly": 150, "measured": "",
+    "21_📥_入荷登録": {"monthly": 150, "days": "weekday", "measured": "",
                      "why": "入荷登録の画面。人が使う回数しだい。11月の合計からの残りを割った仮の値"},
-    "20_💰_価格改定": {"monthly": 100, "measured": "",
+    "20_💰_価格改定": {"monthly": 100, "days": "weekday", "measured": "",
                      "why": "価格改定の画面。人が使う回数しだい。11月の合計からの残りを割った仮の値"},
-    "土日祝出荷": {"monthly": 250, "measured": "",
+    "土日祝出荷": {"monthly": 250, "days": "offday", "measured": "",
                  "why": "受注 土日祝出荷（AIworkspace/weekend-shipping）。まとめて送る作り（2026-11-22〜）で"
                         "1日 約25回 × 土日祝 月10日ほど。平日にも広げるなら見直す"},
 }
@@ -86,3 +90,49 @@ def routine_total():
 def headroom():
     """無料枠 −（ルーティンの見込み＋単発の枠）。マイナスなら設計で止める。"""
     return FREE_LIMIT - routine_total() - ONEOFF_RESERVE
+
+
+# ---------- 日ごとの想定（2026-12-02 ユーザー依頼「デイリーで想定と実績を出し、上回ったらアクション」） ----------
+
+DAY_KINDS = ("every", "weekday", "offday", "sunday")
+
+
+def _is_offday(d):
+    if d.weekday() >= 5:
+        return True
+    try:
+        import jpholiday
+        return bool(jpholiday.is_holiday(d))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def runs_on(kind, d):
+    """kind（every/weekday/offday/sunday）のツールが日付 d に動く想定か。"""
+    if kind == "every":
+        return True
+    if kind == "weekday":
+        return not _is_offday(d)
+    if kind == "offday":
+        return _is_offday(d)
+    if kind == "sunday":
+        return d.weekday() == 6
+    raise ValueError(kind)
+
+
+def daily_plan(tool, d):
+    """ツールの日付 d の想定回数（小数）。動かない日は0。"""
+    import calendar
+    import datetime
+    v = ROUTINE[tool]
+    kind = v.get("days", "every")
+    if not runs_on(kind, d):
+        return 0.0
+    dim = calendar.monthrange(d.year, d.month)[1]
+    n = sum(1 for i in range(1, dim + 1) if runs_on(kind, datetime.date(d.year, d.month, i)))
+    return v["monthly"] / n if n else 0.0
+
+
+def daily_plan_total(d):
+    """日付 d のルーティンの想定合計（単発の枠は含めない）。"""
+    return sum(daily_plan(t, d) for t in ROUTINE)

@@ -99,3 +99,52 @@ def test_no_projection_alert_early_in_month():
     data = {"calls": 100, "by": {"ne_order_rows": 100}}
     marks = [m for m, _ in usage.pace_alerts(data, datetime.datetime(2026, 11, 2))]
     assert marks == ["tool:ne_order_rows"]
+
+
+# ---------- 日ごとの予実（2026-12-02） ----------
+
+def test_every_routine_has_day_kind():
+    for name, v in bp.ROUTINE.items():
+        assert v.get("days") in bp.DAY_KINDS, name
+
+
+def test_daily_plan_sums_to_monthly():
+    """日ごとの想定を月で足すと、月の割り振りに戻る（日の割り方の間違いで想定がずれない）。"""
+    import calendar
+    for y, m in ((2026, 12), (2027, 1), (2027, 5)):
+        dim = calendar.monthrange(y, m)[1]
+        for name, v in bp.ROUTINE.items():
+            total = sum(bp.daily_plan(name, datetime.date(y, m, i)) for i in range(1, dim + 1))
+            assert abs(total - v["monthly"]) < 0.01, (y, m, name, total)
+
+
+def test_offday_tools_expect_zero_on_weekdays():
+    tue = datetime.date(2026, 12, 1)       # 火曜
+    sat = datetime.date(2026, 12, 5)
+    assert bp.daily_plan("土日祝出荷", tue) == 0 and bp.daily_plan("土日祝出荷", sat) > 0
+    assert bp.daily_plan("21_📥_入荷登録", sat) == 0 and bp.daily_plan("21_📥_入荷登録", tue) > 0
+    assert bp.runs_on("offday", datetime.date(2027, 1, 1))     # 元日は祝日
+
+
+def test_daily_alert_flags_heavy_day_once():
+    now = datetime.datetime(2026, 12, 2, 6, 0)
+    data = {"days": {"2026-12-01": {"ne_order_rows": 40, "auth_keepalive": 2}}}
+    out = dict(usage.daily_alerts(data, now))
+    assert out["2026-12-01"] and "ne_order_rows" in out["2026-12-01"]   # 想定 約2回に40回
+    assert out["2026-11-30"] is None                                     # 記録なし＝想定内として印だけ
+    data["daily_checked"] = list(out)
+    assert usage.daily_alerts(data, now) == []                           # 同じ日は二度鳴らさない
+
+
+def test_daily_alert_flags_unknown_caller_and_reads_prev_month():
+    now = datetime.datetime(2026, 12, 1, 6, 0)
+    data = {"days": {}, "prev_days": {"2026-11-30": {"だれか": 3}}}
+    out = dict(usage.daily_alerts(data, now))
+    assert out["2026-11-30"] and "だれか" in out["2026-11-30"]
+
+
+def test_month_reset_keeps_prev_days():
+    d = usage.merge({"month": "2026-11", "calls": 5, "days": {"2026-11-30": {"x": 5}},
+                     "daily_checked": ["2026-11-29"]},
+                    {"calls": 1, "bytes": 0, "by": {"y": 1}}, datetime.datetime(2026, 12, 1, 0, 1))
+    assert d["prev_days"]["2026-11-30"]["x"] == 5 and d["daily_checked"] == ["2026-11-29"]
