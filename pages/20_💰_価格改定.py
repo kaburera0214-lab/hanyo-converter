@@ -35,8 +35,8 @@ st.caption("インプットCSV（JAN・新下代）→ 新販売価格を計算�
 from lib import master_store, pending_retry_ui
 from lib.invoice import csv_import
 from lib.ne_api import client as ne_client, goods as ne_goods, setgoods as ne_setgoods, usage as ne_usage
-from lib.pricing import (apply, calc, export as ex, masters, pipeline, rakuten_price,
-                         variant_check as vc, yahoo_recovery)
+from lib.pricing import (apply, calc, export as ex, masters, page_text_check as ptc, pipeline,
+                         rakuten_price, variant_check as vc, yahoo_recovery)
 from lib.receiving import yahoo_queue as yq
 from lib.yahoo_api import category_repair as yahoo_category, client as yahoo_client
 
@@ -699,6 +699,7 @@ def confirm_and_apply(result_df, key_prefix, tab_label,
     if st.button(label, key=key_prefix + "_apply", type="primary", disabled=bool(blockers)):
         _run_api(tasks, key_prefix, tab_label, files)
         _remember_variant_later(variant["later"], key_prefix, tab_label)
+        _check_page_text(tasks, result_df, variant, key_prefix)
         st.rerun()
     vc_state = st.session_state.get(key_prefix + "_vc_later")
     if vc_state:
@@ -756,6 +757,51 @@ def _run_api(tasks, key_prefix, tab_label, files, retry_id=None):
     bar.progress(1.0, text="Driveにバックアップ中…")
     _save_backup(key_prefix, tab_label, files, results=results)
     bar.empty()
+
+
+def _check_page_text(tasks, result_df, variant, key_prefix):
+    """反映のあと、楽天の商品ページに文字で書いた金額（選択肢の「(+N円)」・旧価格など）が
+    新しい価格と食い違っていないかを見る。見ることの中身は lib/pricing/page_text_check が正本。
+
+    価格はAPIで変わっても、選択肢名や説明文の金額は文字なので誰も直さない
+    （nowo0017 で選択肢の差額が値上げ前のまま5週間残った）。AIは使わないのでトークンはかからない。
+    読めなかった商品は「判定できず」として出す（合っていることにしない）。"""
+    olds = {}
+    for r in _revised_singles(result_df).values():
+        olds.setdefault(str(r["商品管理番号"]).lower(), set()).add(r.get("旧価格"))
+    for r in (variant or {}).get("rows") or []:
+        olds.setdefault(str(r.get("商品管理番号")).lower(), set()).add(r.get("現販売価格"))
+    findings, n_images = [], 0
+    for t in tasks.get("rakuten_price") or []:
+        mn = str(t["商品管理番号"])
+        try:
+            item = rakuten_price._get_item(mn)
+        except Exception as e:  # noqa: BLE001
+            findings.append({"商品管理番号": mn, "種類": ptc.UNKNOWN, "場所": "-", "書いてある文": "",
+                             "書いてある金額": None, "実際": None, "メモ": f"楽天から読めなかった（{e}）"})
+            continue
+        old = [calc.to_number(p) for p in olds.get(mn.lower(), ()) if calc.to_number(p)]
+        findings += ptc.check_item(item, old_prices=old)
+        n_images += ptc.image_estimate(item)["画像の枚数"]
+    st.session_state[key_prefix + "_page_text"] = {
+        "findings": findings, "n_items": len(tasks.get("rakuten_price") or []), "n_images": n_images}
+
+
+def _show_page_text(key_prefix):
+    state = st.session_state.get(key_prefix + "_page_text")
+    if not state:
+        return
+    st.markdown("##### 🔎 商品ページに書いた金額の確認（楽天）")
+    if state["findings"]:
+        st.error(f"🛑 文字で書いた金額が新しい価格と合っていない、または確かめられなかった箇所が "
+                 f"{len(state['findings'])}件 あります。選択肢名・商品名・説明文を直してください。")
+        st.dataframe(pd.DataFrame(state["findings"]), use_container_width=True, hide_index=True)
+    else:
+        st.success(f"✅ 反映した {state['n_items']}商品で、選択肢の差額・旧価格・商品名などの金額に"
+                   "食い違いはありませんでした。")
+    st.caption(f"画像の中の文字は見ていません（{state['n_images']}枚。読むにはAIが要り、"
+               f"約{state['n_images'] * ptc.TOKENS_PER_IMAGE:,}トークンの目安）。"
+               "第1画像などに金額を入れている商品は、ページを開いて確かめてください。")
 
 
 def _remember_variant_later(later_rows, key_prefix, tab_label):
@@ -824,6 +870,8 @@ def _show_api_result(key_prefix, tab_label, files):
     elif n_ng == 0:
         st.warning("⚠️ API処理は完了しましたが、Yahoo未登録の対象外商品があります。"
                    "上のスキップ内容を確認してください。")
+
+    _show_page_text(key_prefix)
 
     backup = st.session_state.get(key_prefix + "_backup") or {}
     if backup.get("err"):
