@@ -53,9 +53,21 @@ def main():
         ap.error("商品管理番号か --all を指定してください")
 
     items = all_items() if a.all else [rakuten_price._get_item(mn) for mn in a.manage_numbers]
+    # 説明文で他の商品へリンクして書いた価格（類似商品の枠など）は、リンク先の今の価格と比べる
+    pool = list(items)
+    if not a.all:
+        have = {str(i.get("manageNumber")).lower() for i in items}
+        linked = {mn for i in items for where, t in ptc.texts(i) if where in ptc.DESC_PLACES
+                  for mn, _, _ in ptc.linked_prices(t)} - have
+        for mn in sorted(linked):
+            try:
+                pool.append(rakuten_price._get_item(mn))
+            except Exception:  # noqa: BLE001（楽天に無いリンク先は比べない）
+                pass
+    prices_of = ptc.price_map([i for i in pool if not i.get("hideItem")])
     findings, images = [], 0
     for item in items:
-        findings += ptc.check_item(item, old_prices=a.old)
+        findings += ptc.check_item(item, old_prices=a.old, prices_of=prices_of)
         images += ptc.image_estimate(item)["画像の枚数"]
 
     print(f"確認した商品: {len(items)}件 / 食い違い・判定できず: {len(findings)}件")

@@ -177,11 +177,38 @@ def _selector_diffs(mn, variants):
     return findings
 
 
-def check_item(item, old_prices=()):
+# 説明文の「類似商品」「よく一緒に買われている商品」の枠（EC-UPなど）は、リンク先の商品の価格を書いている。
+# 「リンク → 次のリンクまでに出てくる最初の金額」を、その商品の価格として扱う
+_LINK = re.compile(r"item\.rakuten\.co\.jp/[^/\"'\s]+/([\w\-]+)")
+
+
+def linked_prices(html):
+    """説明文から [(リンク先の商品管理番号, 書いてある金額, 位置(始め,終わり))] を返す。"""
+    text = unicodedata.normalize("NFKC", str(html or ""))
+    links = list(_LINK.finditer(text))
+    out = []
+    for i, m in enumerate(links):
+        end = links[i + 1].start() if i + 1 < len(links) else min(len(text), m.end() + 600)
+        if links[i + 1:] and links[i + 1].group(1) == m.group(1):
+            continue      # 画像と文字で同じ商品へ2回リンクしているときは、あとのほうで拾う
+        seg = _TAG.sub(" ", text[m.end():end])
+        hit = _YEN.search(seg)
+        if hit:
+            out.append((m.group(1).lower(), _num(hit.group(1) or hit.group(2)), (m.start(), end)))
+    return out
+
+
+LINKED = "他の商品の価格の記載"
+DESC_PLACES = ("PC用商品説明文", "スマホ用商品説明文", "PC用販売説明文")
+
+
+def check_item(item, old_prices=(), prices_of=None):
     """
     商品1件（RMS Item API 2.0 の item）を見て、食い違いを返す。
 
     old_prices: 今回の変更の前の価格（1,000円以上だけ使う）。分からなければ空でよい
+    prices_of:  {商品管理番号小文字: {今の価格}}。渡すと、説明文で他の商品へリンクして書いた価格も
+                その商品の今の価格と比べる（類似商品の枠など）。渡さなければその部分は見ない
     返り値: [{商品管理番号, 種類, 場所, 書いてある文, 書いてある金額, 実際, メモ}]
     """
     mn = str(item.get("manageNumber") or "")
@@ -199,6 +226,22 @@ def check_item(item, old_prices=()):
     old = {int(p) for p in old_prices if p and int(p) >= 1000} - now
 
     for where, text in texts(item):
+        if where in DESC_PLACES:
+            # 他の商品へのリンクに付いた金額は、この商品の旧価格・金額の確認から外し、リンク先と比べる
+            norm = unicodedata.normalize("NFKC", str(text))
+            pieces, last = [], 0
+            for other, amt, (s, e) in linked_prices(norm):
+                pieces.append(norm[last:s])
+                last = e
+                if prices_of is None or other == mn.lower() or other not in prices_of:
+                    continue
+                if amt not in prices_of[other]:
+                    findings.append({"商品管理番号": mn, "種類": LINKED, "場所": where,
+                                     "書いてある文": f"{other} へのリンク", "書いてある金額": amt,
+                                     "実際": min(prices_of[other]) if prices_of[other] else None,
+                                     "メモ": "リンク先の商品の今の価格と違う"})
+            pieces.append(norm[last:])
+            text = "".join(pieces)
         found = amounts(text)
         plain = _norm(text)
         for amt in dict.fromkeys(found):
@@ -212,6 +255,17 @@ def check_item(item, old_prices=()):
                                  "書いてある文": _around(plain, amt), "書いてある金額": amt,
                                  "実際": None, "メモ": "今のどのSKUの価格・差額とも合わない"})
     return findings
+
+
+def price_map(items):
+    """商品の一覧から {商品管理番号小文字: {今の価格（販売価格・通常価格。非表示SKUは除く）}} を作る。"""
+    out = {}
+    for it in items:
+        vs = [v for v in (it.get("variants") or {}).values() if isinstance(v, dict) and not v.get("hidden")]
+        ps = {p for v in vs for p in _prices(v)}
+        if ps:
+            out[str(it.get("manageNumber") or "").lower()] = ps
+    return out
 
 
 def _around(text, amount, width=30):

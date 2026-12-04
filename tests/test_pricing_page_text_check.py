@@ -90,3 +90,29 @@ def test_amount_equal_to_current_price_is_ok():
 def test_image_estimate_counts_item_and_sku_images():
     item = {"images": [{}, {}], "variants": {"a": {"images": [{}]}}}
     assert ptc.image_estimate(item) == {"画像の枚数": 3, "トークンの目安": 3 * ptc.TOKENS_PER_IMAGE}
+
+
+_SIMILAR = ('<div class="ecup_ssim"><div><a href="https://item.rakuten.co.jp/shop/kuri0004">'
+            '<img src="https://image.rakuten.co.jp/shop/cabinet/k.jpg"></a>BOSベビー用<span>1,200円</span></div>'
+            '<div><a href="https://item.rakuten.co.jp/shop/kuri0006"><img src="x.jpg"></a>BOS<span>1,200円</span></div></div>')
+
+
+def test_price_of_other_item_in_similar_block_is_not_old_price_of_this_item():
+    """kuri0002-4 を 1,200→1,000円にしたとき、類似商品の枠の「kuri0004 1,200円」を旧価格と取り違えない。"""
+    item = {"manageNumber": "kuri0002-4", "variants": {"k": {"standardPrice": "1000"}},
+            "productDescription": {"pc": _SIMILAR}}
+    assert ptc.check_item(item, old_prices=[1200]) == []
+
+
+def test_price_of_linked_item_is_compared_with_its_current_price():
+    item = {"manageNumber": "kuri0002-4", "variants": {"k": {"standardPrice": "1000"}},
+            "productDescription": {"pc": _SIMILAR}}
+    got = ptc.check_item(item, prices_of={"kuri0004": {1000}, "kuri0006": {1200}})
+    assert [(f["種類"], f["書いてある文"], f["書いてある金額"], f["実際"]) for f in got] == [
+        (ptc.LINKED, "kuri0004 へのリンク", 1200, 1000)]
+
+
+def test_price_map_skips_hidden_skus():
+    items = [{"manageNumber": "A1", "variants": {"1": {"standardPrice": "100"},
+                                                  "2": {"standardPrice": "50", "hidden": True}}}]
+    assert ptc.price_map(items) == {"a1": {100}}
