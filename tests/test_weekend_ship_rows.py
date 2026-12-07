@@ -1,0 +1,87 @@
+# -*- coding: utf-8 -*-
+"""NE担当の 受注明細の数を直す処理（row_qty）と商品マスタの項目書き換え（goods_item_set）の守り。
+
+守りたいこと:
+  - 書くのは明細の数とキャンセルだけ（XMLに他の項目が出ない）
+  - 今の明細が expect と違う伝票・出荷確定済みの伝票には送らない
+  - 商品マスタの項目は expect と違えば何も送らない
+"""
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from batch import weekend_ship_ne as w  # noqa: E402
+
+
+def test_row_xml_only_quantity_and_cancel():
+    x = w.row_update_xml([{"row_no": 3, "quantity": 1}, {"row_no": "4", "cancel": True}])
+    assert '<receive_order_row_no value="3"><receive_order_row_quantity>1</receive_order_row_quantity></receive_order_row_no>' in x
+    assert '<receive_order_row_no value="4"><receive_order_row_cancel_flag>1</receive_order_row_cancel_flag></receive_order_row_no>' in x
+    assert "receiveorder_base" not in x
+
+
+@pytest.mark.parametrize("bad", [[{"row_no": 1, "quantity": 0}], [{"row_no": 1}]])
+def test_row_xml_refuses_zero_or_empty(bad):
+    with pytest.raises(ValueError):
+        w.row_update_xml(bad)
+
+
+class FakeBudget:
+    def __init__(self, base, rows):
+        self.base, self.rows, self.updates = base, rows, []
+
+    def call(self, ep, params=None):
+        if ep == w.UPDATE_EP:
+            self.updates.append(params)
+            return {}
+        if ep == w.BASE_EP:
+            return {"data": self.base}
+        if ep == w.ROW_EP:
+            return {"data": self.rows}
+        raise AssertionError(ep)
+
+
+def _row(oid, no, g, q):
+    return {"receive_order_row_receive_order_id": oid, "receive_order_row_no": no,
+            "receive_order_row_goods_id": g, "receive_order_row_quantity": q, "receive_order_row_cancel_flag": "0"}
+
+
+def _base(oid, status="20"):
+    return {"receive_order_id": oid, "receive_order_last_modified_date": "2026-12-07 10:00:00",
+            "receive_order_order_status_id": status, "receive_order_cancel_type_id": "0"}
+
+
+OP = {"order_id": "1", "row_no": 3, "goods_id": "bag", "expect_qty": 2, "quantity": 1}
+
+
+def test_sends_when_rows_match():
+    b = FakeBudget([_base("1")], [_row("1", "3", "bag", "2")])
+    out = w.job_row_qty({"ops": [OP]}, b)
+    assert out["ok"] and len(b.updates) == 1
+
+
+@pytest.mark.parametrize("base,rows,err", [
+    ([_base("1")], [_row("1", "3", "bag", "1")], "moved"),
+    ([_base("1")], [_row("1", "3", "other", "2")], "moved"),
+    ([_base("1", "50")], [_row("1", "3", "bag", "2")], "shipped"),
+    ([], [_row("1", "3", "bag", "2")], "gone"),
+])
+def test_does_not_send_when_order_changed(base, rows, err):
+    b = FakeBudget(base, rows)
+    out = w.job_row_qty({"ops": [OP]}, b)
+    assert not out["ok"] and out["results"][0]["error"] == err and b.updates == []
+
+
+def test_goods_item_set_stops_when_value_moved():
+    calls = []
+
+    class B:
+        def call(self, ep, params=None):
+            calls.append(ep)
+            return {"data": [{"goods_id": "k1", "goods_4_item": "M"}]}
+    out = w.job_goods_item_set({"item_no": 4, "items": [{"code": "k1", "value": "THRU", "expect": "L"}]}, B())
+    assert not out["ok"] and out["error"] == "moved"
+    assert "api_v1_master_goods/upload" not in calls

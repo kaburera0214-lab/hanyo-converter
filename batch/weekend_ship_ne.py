@@ -1030,7 +1030,157 @@ def job_stock_adjust(job, budget):
             "que_id": que, "que": last, "results": results}
 
 
-JOBS = {"stock_adjust": job_stock_adjust, "order_prep": job_order_prep, "order_upload": job_order_upload,
+# ---------- 商品マスタの項目・受注明細の数（依頼されたときだけ・単発。2026-12-07 モンコレの袋） ----------
+
+GOODS_ITEM_NOS = range(1, 11)
+ROW_QTY_MAX_OPS = 50
+
+
+def job_goods_items(job, budget):
+    """商品マスタの 項目1〜10 を読む（読むだけ）。codes=[商品コード]（30件まで）。"""
+    codes = [str(c).strip() for c in job.get("codes") or []][:30]
+    if not codes:
+        return {"ok": False, "error": "codes がありません"}
+    fields = ["goods_id", "goods_name"] + ["goods_{}_item".format(n) for n in GOODS_ITEM_NOS]
+    alive, rows, dead = _alive_fields_ep(budget, "api_v1_master_goods/search", fields,
+                                         {"goods_id-in": ",".join(codes)})
+    return {"ok": True, "fields_ok": alive, "fields_ng": dead, "goods": rows}
+
+
+def job_goods_item_set(job, budget):
+    """商品マスタの 項目N を書き換える。items=[{"code","value","expect"}]、item_no=1〜10。
+    expect（今入っているはずの値）と違う商品が1件でもあれば何も送らない。送った後に読み直して返す。"""
+    n = int(job.get("item_no") or 0)
+    if n not in GOODS_ITEM_NOS:
+        raise ValueError("item_no は1〜10です")
+    items = [{"code": str(i["code"]).strip(), "value": str(i["value"]).strip(),
+              "expect": str(i.get("expect") or "").strip()} for i in job.get("items") or []]
+    if not items or len(items) > 30 or any(not i["value"] for i in items):
+        raise ValueError("items は1〜30件・value は空にできません")
+    field = "goods_{}_item".format(n)
+    codes = [i["code"] for i in items]
+
+    def read():
+        rows = search_all(budget, "api_v1_master_goods/search", ["goods_id", field],
+                          {"goods_id-in": ",".join(codes)})
+        return {str(r["goods_id"]): str(r.get(field) or "") for r in rows}
+
+    before = read()
+    missing = [c for c in codes if c not in before]
+    moved = [c for c in codes if c in before and before[c] != next(i["expect"] for i in items if i["code"] == c)]
+    if missing or moved:
+        return {"ok": False, "error": "missing" if missing else "moved", "codes": missing or moved, "before": before}
+    if job.get("dry_run"):
+        return {"ok": True, "dry_run": True, "before": before}
+    data = goods.build_csv([{"syohin_code": i["code"], "org{}".format(n): i["value"]} for i in items])
+    res = budget.call("api_v1_master_goods/upload", {"data_type": "csv", "data": data, "wait_flag": "1"})
+    que, last = str(res.get("que_id") or ""), {}
+    for _ in range(20):
+        time.sleep(15)
+        rows = budget.call(QUE_EP, {"fields": "que_id,que_status_id,que_message", "que_id-eq": que}).get("data") or []
+        last = rows[0] if rows else {}
+        if str(last.get("que_status_id")) in ("2", "-1"):
+            break
+    after = read()
+    results = [{"code": i["code"], "before": before[i["code"]], "after": after.get(i["code"]),
+                "ok": after.get(i["code"]) == i["value"]} for i in items]
+    return {"ok": str(last.get("que_status_id")) == "2" and all(r["ok"] for r in results),
+            "que_id": que, "que": last, "results": results}
+
+
+def job_open_rows(job, budget):
+    """goods_ids の商品を含む、出荷前（受注状態50未満・キャンセルなし）の伝票の明細を全部返す（読むだけ）。
+    氏名・住所は取らない。"""
+    goods_ids = [str(g) for g in job.get("goods_ids") or []][:30]
+    if not goods_ids:
+        return {"ok": False, "error": "goods_ids がありません"}
+    since = job.get("since") or (_now() - datetime.timedelta(days=30)).strftime("%Y-%m-%d")
+    hit = search_all(budget, ROW_EP, ["receive_order_row_receive_order_id"],
+                     {"receive_order_row_goods_id-in": ",".join(goods_ids), "receive_order_row_cancel_flag-eq": "0",
+                      "receive_order_row_last_modified_date-gte": since})
+    ids = sorted({str(r["receive_order_row_receive_order_id"]) for r in hit})
+    orders, rows = [], []
+    for i in range(0, len(ids), 200):
+        chunk = ",".join(ids[i:i + 200])
+        orders += search_all(budget, BASE_EP, ["receive_order_id", "receive_order_order_status_id",
+                                               "receive_order_order_status_name", "receive_order_date",
+                                               "receive_order_last_modified_date", "receive_order_cancel_type_id"],
+                             {"receive_order_id-in": chunk, "receive_order_order_status_id-lt": "50",
+                              "receive_order_cancel_type_id-eq": "0"})
+    open_ids = [str(o["receive_order_id"]) for o in orders]
+    for i in range(0, len(open_ids), 200):
+        rows += search_all(budget, ROW_EP, ROW_FIELDS + ["receive_order_row_unit_price"],
+                           {"receive_order_row_receive_order_id-in": ",".join(open_ids[i:i + 200])})
+    return {"ok": True, "since": since, "orders": orders, "rows": rows}
+
+
+def row_update_xml(changes):
+    """受注明細の数・キャンセルだけを書く update の data（XML）。changes: [{row_no, quantity?|cancel?}]"""
+    parts = []
+    for c in changes:
+        inner = []
+        if "quantity" in c:
+            q = int(c["quantity"])
+            if q < 1:
+                raise ValueError("数は1以上です（減らし切るときは cancel）")
+            inner.append("<receive_order_row_quantity>{}</receive_order_row_quantity>".format(q))
+        if c.get("cancel"):
+            inner.append("<receive_order_row_cancel_flag>1</receive_order_row_cancel_flag>")
+        if not inner:
+            raise ValueError("書く項目がありません")
+        parts.append('<receive_order_row_no value="{}">{}</receive_order_row_no>'.format(int(c["row_no"]), "".join(inner)))
+    return ('<?xml version="1.0" encoding="utf-8"?><root><receiveorder_row>'
+            + "".join(parts) + "</receiveorder_row></root>")
+
+
+def job_row_qty(job, budget):
+    """受注明細の数を直す／行をキャンセルする。ops=[{"order_id","row_no","goods_id","expect_qty","quantity"|"cancel"}]
+    今の明細の 商品コード・数 が expect と違う行が1件でもある伝票は送らない（伝票ごと）。出荷確定済みは触らない。"""
+    ops = job.get("ops") or []
+    if not ops or len(ops) > ROW_QTY_MAX_OPS:
+        raise ValueError("ops は1〜{}件です".format(ROW_QTY_MAX_OPS))
+    by_order = {}
+    for op in ops:
+        by_order.setdefault(str(op["order_id"]), []).append(op)
+    fresh = _fresh_many(budget, list(by_order))
+    rows = search_all(budget, ROW_EP, ROW_FIELDS, {"receive_order_row_receive_order_id-in": ",".join(by_order)})
+    cur = {(str(r["receive_order_row_receive_order_id"]), str(r["receive_order_row_no"])): r for r in rows}
+    results = []
+    for oid, group in by_order.items():
+        base = fresh.get(oid)
+        res = {"order_id": oid, "rows": [str(g["row_no"]) for g in group]}
+        bad = []
+        for g in group:
+            r = cur.get((oid, str(g["row_no"])))
+            if (not r or str(r["receive_order_row_goods_id"]) != str(g["goods_id"])
+                    or int(float(r["receive_order_row_quantity"])) != int(g["expect_qty"])
+                    or str(r["receive_order_row_cancel_flag"]) != "0"):
+                bad.append(str(g["row_no"]))
+        if not base or str(base.get("receive_order_cancel_type_id")) != "0":
+            res.update(ok=False, error="gone")
+        elif int(base.get("receive_order_order_status_id") or 0) >= 50:
+            res.update(ok=False, error="shipped")
+        elif bad:
+            res.update(ok=False, error="moved", bad_rows=bad)
+        elif job.get("dry_run"):
+            res.update(ok=True, dry_run=True)
+        else:
+            try:
+                budget.call(UPDATE_EP, {"receive_order_id": oid,
+                                        "receive_order_last_modified_date": base["receive_order_last_modified_date"],
+                                        "data": row_update_xml([{k: v for k, v in g.items()
+                                                                 if k in ("row_no", "quantity", "cancel")} for g in group])})
+                res.update(ok=True)
+            except Exception as exc:  # noqa: BLE001
+                res.update(ok=False, error=type(exc).__name__, detail=str(exc)[:300])
+        results.append(res)
+    after = []
+    if not job.get("dry_run"):
+        after = search_all(budget, ROW_EP, ROW_FIELDS, {"receive_order_row_receive_order_id-in": ",".join(by_order)})
+    return {"ok": all(r["ok"] for r in results), "results": results, "rows_after": after}
+
+
+JOBS = {"stock_adjust": job_stock_adjust, "goods_items": job_goods_items, "goods_item_set": job_goods_item_set, "open_rows": job_open_rows, "row_qty": job_row_qty, "order_prep": job_order_prep, "order_upload": job_order_upload,
         "ping": job_ping, "snapshot": job_snapshot, "apply": job_apply, "ship": job_ship,
         "holds": job_holds, "inspect": job_inspect, "fields": job_fields, "csvsrc": job_csvsrc, "history": job_history, "shipped_list": job_shipped_list, "confirm_peek": job_confirm_peek, "wait_reasons": job_wait_reasons, "confirm_stats": job_confirm_stats, "dokon_peek": job_dokon_peek, "exit": job_exit}
 
