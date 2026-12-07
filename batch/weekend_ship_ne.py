@@ -1105,7 +1105,7 @@ def job_open_rows(job, budget):
         orders += search_all(budget, BASE_EP, ["receive_order_id", "receive_order_order_status_id",
                                                "receive_order_order_status_name", "receive_order_date",
                                                "receive_order_last_modified_date", "receive_order_cancel_type_id"],
-                             {"receive_order_id-in": chunk, "receive_order_order_status_id-lt": "50",
+                             {"receive_order_id-in": chunk, "receive_order_order_status_id-in": "0,1,2,20,30,40",
                               "receive_order_cancel_type_id-eq": "0"})
     open_ids = [str(o["receive_order_id"]) for o in orders]
     for i in range(0, len(open_ids), 200):
