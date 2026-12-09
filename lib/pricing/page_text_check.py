@@ -64,9 +64,23 @@ def plus_amount(label):
     return sum(_num(h) for h in hits) if hits else None
 
 
+# 値引き額（「最大9552円OFF」「500円引き」「1,000円割引」）は価格ではない。
+# 2026-12-09: 類似商品の枠に出た商品名「SS限定！最大9552円OFF」を matu7003 の価格と読み、誤検知が3件出た
+_DISCOUNT_AFTER = re.compile(r"\s*(?:OFF|オフ|引|割引|値引|クーポン)", re.I)
+_DISCOUNT_BEFORE = re.compile(r"(?:最大|最高)\s*$")
+
+
+def _yen_hits(text):
+    """値引き額を除いた金額の一致を順に返す。"""
+    for m in _YEN.finditer(text):
+        if _DISCOUNT_AFTER.match(text, m.end()) or _DISCOUNT_BEFORE.search(text[max(0, m.start() - 4):m.start()]):
+            continue
+        yield m
+
+
 def amounts(text):
-    """文中の金額（円・¥つき）を全部返す。"""
-    return [_num(a or b) for a, b in _YEN.findall(_norm(text))]
+    """文中の金額（円・¥つき）を全部返す。値引き額は除く。"""
+    return [_num(m.group(1) or m.group(2)) for m in _yen_hits(_norm(text))]
 
 
 def _int(v):
@@ -192,7 +206,7 @@ def linked_prices(html):
         if links[i + 1:] and links[i + 1].group(1) == m.group(1):
             continue      # 画像と文字で同じ商品へ2回リンクしているときは、あとのほうで拾う
         seg = _TAG.sub(" ", text[m.end():end])
-        hit = _YEN.search(seg)
+        hit = next(_yen_hits(seg), None)
         if hit:
             out.append((m.group(1).lower(), _num(hit.group(1) or hit.group(2)), (m.start(), end)))
     return out

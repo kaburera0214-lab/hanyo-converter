@@ -116,3 +116,11 @@ def test_price_map_skips_hidden_skus():
     items = [{"manageNumber": "A1", "variants": {"1": {"standardPrice": "100"},
                                                   "2": {"standardPrice": "50", "hidden": True}}}]
     assert ptc.price_map(items) == {"a1": {100}}
+
+
+def test_値引き額は価格として読まない():
+    from lib.pricing import page_text_check as ptc
+    html = ('<a href="https://item.rakuten.co.jp/babygoodsfactory/matu7003/">'
+            '<img src="x.jpg"></a> SS限定！最大9552円OFF★ 数量限定！レ… 23,244円～')
+    assert ptc.linked_prices(html)[0][:2] == ("matu7003", 23244)
+    assert ptc.amounts("最大9552円OFF 500円引き 1,000円割引 本体 12,800円") == [12800]
