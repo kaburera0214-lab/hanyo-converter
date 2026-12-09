@@ -73,11 +73,24 @@ def _reflected_codes(df, group_no):
         elif info["state"] == yitems.STATE_NOT_FOUND:
             pending.append(f"{code}: Yahoo未登録（商品を登録するまで反映できません）")
         elif info["state"] != yitems.STATE_OK:
-            pending.append(f"{code}: 現在値を読めず未確認")
+            # 読めなかった理由をそのまま出す（2026-12-09: Secrets 未設定が
+            # 「現在値を読めず」だけで9日間出続け、原因が分からなかった）
+            why = (info.get("message") or "").strip()[:200]
+            pending.append(f"{code}: 現在値を読めず未確認（{why or '理由不明'}）")
         else:
             pending.append(f"{code}: 現在No.{info['postage_set'] or '未設定'} "
                            f"/ あるべきNo.{want or '不明'}")
     return done, pending
+
+
+def alert_today(age, stale_days=None):
+    """滞留の通知を出す日か。しきい値に達した日と、そこから7日ごとだけ。
+
+    毎日出すと同じ件の通知が日ごとに1件ずつ増え、業務デスクに9件並んだ（2026-12-09）。
+    出さない日もワークフローは失敗させるので、稼働監視の赤は毎日残る（黙らない）。
+    """
+    stale_days = yq.STALE_DAYS if stale_days is None else stale_days
+    return age >= stale_days and (age - stale_days) % 7 == 0
 
 
 def main():
@@ -90,6 +103,12 @@ def main():
 
     app_url = (os.environ.get("APP_URL") or "").strip()
     link = f"\n画面: {app_url}" if app_url else ""
+
+    from lib.yahoo_api import client as yclient
+    if not yclient.is_configured() or not yclient.seller_id():
+        # 設定が無いと全件「読めず」になり、未反映と見分けがつかない。処理の失敗として落とす
+        raise RuntimeError("GitHub の Secrets に YAHOO_CLIENT_ID / YAHOO_CLIENT_SECRET / "
+                           "YAHOO_SELLER_ID のどれかが登録されていません（Yahooの現在値を読めません）")
 
     done, pending = _reflected_codes(df, _group_no(folder))
     if done:
