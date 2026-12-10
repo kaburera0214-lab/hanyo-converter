@@ -278,8 +278,32 @@ def extra_lines(year, month):
             for x in ver["extras"] if ym in x["months"]]
 
 
-def totals(lines, support=0, storage_discount=0):
-    """管理費は第1層×5%（四捨五入）。応援控除・保管費値引きは最後に差し引き、管理費には影響させない。"""
+def deduction_rows(rows) -> list[tuple[str, int]]:
+    """汎用の控除（理由・金額）の表を確かめる。空の行は飛ばす。理由と金額は両方必須、金額は差し引く額を正の数で。
+
+    2026-12-10 本人指示：控除は種類が増えることがあるので、理由と金額を入れて何行でも計上できるようにする。
+    """
+    out = []
+    for r in rows or []:
+        reason = str(r.get("理由") or "").strip()
+        value = r.get("金額")
+        empty = value in ("", None) or pd_isna(value)
+        if not reason and empty:
+            continue
+        if not reason:
+            raise ValueError("控除：金額だけの行があります。理由を入れてください")
+        if empty:
+            raise ValueError(f"控除「{reason}」：金額を入れてください")
+        n = amount(abs(float(value)), f"控除「{reason}」の金額", integer=True)
+        if not n:
+            raise ValueError(f"控除「{reason}」：金額が0です。不要なら行を消してください")
+        out.append((reason, int(n)))
+    return out
+
+
+def totals(lines, support=0, storage_discount=0, others=()):
+    """管理費は第1層×5%（四捨五入）。控除（応援控除・保管費値引き・汎用の控除 others=[(理由, 金額)]）は
+    最後に差し引き、管理費には影響させない。"""
     output = [dict(x) for x in lines if x["数量"] != 0]
     base = sum(x["金額"] for x in output if x["区分"] == "第1層")
     storage = sum(x["金額"] for x in output if x["区分"] == "保管")
@@ -290,9 +314,10 @@ def totals(lines, support=0, storage_discount=0):
     discount = amount(storage_discount, "保管費値引き", integer=True)
     if discount > storage:
         raise ValueError("保管費値引きは保管費の合計以下にしてください")
-    if support + discount > before:
+    others = [(str(n), Decimal(int(v))) for n, v in others]
+    if support + discount + sum(v for _, v in others) > before:
         raise ValueError("控除額の合計が請求額を超えています")
-    for name, value in (("応援控除", support), ("保管費値引き", discount)):
+    for name, value in (("応援控除", support), ("保管費値引き", discount), *others):
         if value:
             output.append({**line(name, value, 1, "控除", "式"), "金額": -int(value), "単価": -value})
     subtotal = sum(x["金額"] for x in output)
@@ -425,7 +450,8 @@ def sheet_tables(result, ver=None) -> dict:
                         "運送会社": r.get("運送会社", ""), "送料負担": r.get("送料負担方法", ""), "到着日": r["日付"],
                         "注文番号": r.get("注文番号", ""), "運送会社の根拠": r.get("運送会社の根拠", "")})
     changes = [{"注文ID": r.get("注文ID") or r["伝票番号"], "金額": yen_("配送種別・個口数の変更"), "計上": True,
-                "日付": r["日付"], "変更前": r["変更前"], "変更後": r["変更後"], "伝票番号欄": r["伝票番号"]}
+                "日付": r["日付"], "出典": r.get("出典", "共有シート"), "変更前": r["変更前"], "変更後": r["変更後"],
+                "伝票番号欄": r["伝票番号"]}
                for r in led.get("配送変更", [])]
     new = [{"表示用コード": x.get("表示用コード") or x["JANコード"], "計上": True, "金額": yen_("新商品 初期設定"),
             "商品名": x.get("商品名", ""),

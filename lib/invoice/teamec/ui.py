@@ -218,7 +218,7 @@ SHEET_COLUMNS = {
     "随時連絡": {"計上": 60, "発生内容": 150, "金額": 90, "発生日": 110, "受注番号": 210, "ステータス": 130, "送り状番号": 150},
     "返品": {"計上": 55, "送り状番号": 200, "返品処理料": 90, "計上する送料": 105, "送料確認": 85, "ヤマト請求額": 90,
              "パピー記入欄": 85, "運送会社": 85, "送料負担": 70, "到着日": 95},
-    "配送変更": {"計上": 60, "注文ID": 110, "金額": 90, "日付": 110, "変更前": 150, "変更後": 150, "伝票番号欄": 120},
+    "配送変更": {"計上": 60, "注文ID": 100, "金額": 80, "日付": 105, "出典": 150, "変更前": 130, "変更後": 150, "伝票番号欄": 110},
     "新商品": {"計上": 60, "表示用コード": 130, "金額": 110, "商品名": 220, "棚番": 110, "確認日": 110, "根拠": 200},
 }
 CHECK_COLUMNS = ("計上", "送料確認")
@@ -633,16 +633,38 @@ def render(year, month, client, db_ids=None, notion_ready=False):
 
     # ---- 6. 控除 ----
     keep = dict(prev.get("other", {}), cod=cod_extra)
-    summary = f"応援控除 {keep.get('support', 0):,}円・保管費値引き {keep.get('discount', 0):,}円"
+    deductions_now = prev.get("deductions", [])
+    try:
+        others_sum = sum(v for _, v in R.deduction_rows(deductions_now))
+        others_text = f"・そのほかの控除 {others_sum:,}円"
+    except ValueError:
+        others_text = "・そのほかの控除 未確定"
+    summary = f"応援控除 {keep.get('support', 0):,}円・保管費値引き {keep.get('discount', 0):,}円{others_text}"
     if _section(prefix + "done_other", "6. 控除", summary):
         keep = {
             "cod": cod_extra,
             "support": st.number_input("応援控除（税抜・円）", min_value=0, value=keep.get("support", 0), step=1, key=prefix + "support"),
             "discount": st.number_input("保管費値引き（税抜・円）", min_value=0, value=keep.get("discount", 0), step=1, key=prefix + "discount"),
         }
+        st.markdown("**そのほかの控除**（理由と金額を入れて、何行でも足せます。金額は差し引く額を税抜で）")
+        ded_base = _editor_base(prefix + "deductions", deductions_now)
+        ded_df = pd.DataFrame(ded_base, columns=["理由", "金額"]) if ded_base else pd.DataFrame(
+            {"理由": pd.Series(dtype="str"), "金額": pd.Series(dtype="float64")})
+        ded_df["金額"] = pd.to_numeric(ded_df["金額"])
+        edited_ded = st.data_editor(
+            ded_df, num_rows="dynamic", hide_index=True, key=prefix + "deductions", width=640,
+            column_config={"理由": st.column_config.TextColumn("理由（請求書の品名になります）", width=420, required=True),
+                           "金額": st.column_config.NumberColumn("金額（税抜・円）", min_value=0, step=1, width=180)})
+        deductions_now = _records(edited_ded)
+        try:
+            rows_ok = R.deduction_rows(deductions_now)
+            if rows_ok:
+                st.caption("　".join(f"{n} −{v:,}円" for n, v in rows_ok) + f"　（計 −{sum(v for _, v in rows_ok):,}円）")
+        except ValueError as exc:
+            st.error(str(exc))
         st.caption("控除は請求額から最後に差し引きます（管理費は控除前の第1層で計算）。")
     drafts[draft_key] = {"calendar": shown_rows, "events": manual_rows, "other": keep, "ledger": ledger_now,
-                         "sheets": sheets_now}
+                         "sheets": sheets_now, "deductions": deductions_now}
 
     # ---- 7. 試算 ----
     st.markdown("#### 7. 試算")
@@ -666,7 +688,8 @@ def render(year, month, client, db_ids=None, notion_ready=False):
             detail = "；".join(x for x in (cod_detail, f"ほか手入力 {keep['cod']:,}円" if keep.get("cod") else "") if x)
             lines.append(R.line("着払い送料", cod_total, 1, "実費", "式", detail))
         lines += R.extra_lines(year, month)
-        calc = R.totals(R.merge_lines(lines), keep.get("support", 0), keep.get("discount", 0))
+        calc = R.totals(R.merge_lines(lines), keep.get("support", 0), keep.get("discount", 0),
+                        R.deduction_rows(deductions_now))
         metrics = st.columns(3)
         for col, label, field in zip(metrics, ("試算小計（税抜）", "試算消費税", "試算合計"), ("subtotal", "tax", "total")):
             col.metric(label, f"{calc[field]:,}円")

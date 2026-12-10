@@ -654,3 +654,26 @@ def test_generic_other_item_allows_negative_price_outside_management_fee():
         R.ledger_lines([dict(rows[0], 単価=None)], 2026, 10)
     with pytest.raises(ValueError, match="0以上"):   # マイナスは「その他（汎用）」だけ
         R.ledger_lines([dict(rows[0], 品目="その他（実費）")], 2026, 10)
+
+
+def test_generic_deductions_with_reason_and_amount():
+    rows = [{"理由": "配送事故の商品代のお返し", "金額": 1295}, {"理由": "", "金額": None}, {"理由": "協力値引き", "金額": 500}]
+    ded = R.deduction_rows(rows)
+    assert ded == [("配送事故の商品代のお返し", 1295), ("協力値引き", 500)]
+    base = R.line("出荷作業料", 10000, 1, "第1層", "式")
+    t = R.totals([base], 0, 0, ded)
+    assert t["management_base"] == 10000 and t["subtotal"] == 10000 + 500 - 1295 - 500   # 管理費は控除前で計算
+    assert [(x["品名"], x["金額"]) for x in t["items"][-2:]] == [("配送事故の商品代のお返し", -1295), ("協力値引き", -500)]
+    with pytest.raises(ValueError, match="理由"):
+        R.deduction_rows([{"理由": "", "金額": 100}])
+    with pytest.raises(ValueError, match="金額を入れて"):
+        R.deduction_rows([{"理由": "x", "金額": None}])
+    with pytest.raises(ValueError, match="超えています"):
+        R.totals([base], 0, 0, [("大きすぎる控除", 999999)])
+
+
+def test_shipping_change_table_shows_where_it_came_from():
+    led = dict(LEDGER, 配送変更=[dict(LEDGER["配送変更"][0], 出典="変更ツール")])
+    rows = R.sheet_tables(dict(RESULT_WITH_LEDGER, 台帳=led), VER)["配送変更"]
+    assert rows[0]["出典"] == "変更ツール"
+    assert R.sheet_tables(RESULT_WITH_LEDGER, VER)["配送変更"][0]["出典"] == "共有シート"   # 古い照合結果
