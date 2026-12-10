@@ -663,7 +663,11 @@ def test_generic_deductions_with_reason_and_amount():
     base = R.line("出荷作業料", 10000, 1, "第1層", "式")
     t = R.totals([base], 0, 0, ded)
     assert t["management_base"] == 10000 and t["subtotal"] == 10000 + 500 - 1295 - 500   # 管理費は控除前で計算
-    assert [(x["品名"], x["金額"]) for x in t["items"][-2:]] == [("配送事故の商品代のお返し", -1295), ("協力値引き", -500)]
+    # 請求書の品名は「その他控除」の1行（理由は詳細＝内訳明細にだけ出す）
+    assert [(x["品名"], x["金額"]) for x in t["items"][-1:]] == [(R.OTHER_DEDUCTION, -1795)]
+    assert "配送事故の商品代のお返し 1,295円" in t["items"][-1]["詳細"]
+    sheets = {n: d for n, d, _ in R.breakdown_sheets(t["items"], SAMPLE_RESULT, [], [], [], [], [], 2026, 9, ded)}
+    assert sheets["控除"] == [{"理由": "配送事故の商品代のお返し", "金額": -1295}, {"理由": "協力値引き", "金額": -500}]
     with pytest.raises(ValueError, match="理由"):
         R.deduction_rows([{"理由": "", "金額": 100}])
     with pytest.raises(ValueError, match="金額を入れて"):

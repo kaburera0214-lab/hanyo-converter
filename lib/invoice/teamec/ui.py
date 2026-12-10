@@ -116,8 +116,14 @@ def _refetch_box(target_ym):
         st.rerun()
     if waiting:
         at = datetime.strptime(stamp, "%Y%m%d_%H%M%S")
-        c2.info(f"取り直し中（{at:%m/%d %H:%M} に依頼）。このPCの取得ツールが10分以内に始め、5〜10分かかります"
-                "（PCが起きている必要があります）。終わると自動で読み込み直します。")
+        waited = int((datetime.now() - at).total_seconds() // 60)
+        if waited >= 30:
+            c2.error(f"取り直しの依頼（{at:%m/%d %H:%M}）から{waited:,}分たっても終わっていません。このPCの取り直しの見張り"
+                     "（タスク TeamecRefetchWatch）が動いていないか、PCが止まっています。翌朝10時の取得でも処理されますが、"
+                     "急ぐときは管理者に知らせてください。")
+        else:
+            c2.info(f"取り直し中（{at:%m/%d %H:%M} に依頼）。このPCの取得ツールが10分以内に始め、5〜10分かかります"
+                    "（PCが起きている必要があります）。終わると自動で読み込み直します。")
         try:
             from streamlit_autorefresh import st_autorefresh
             st_autorefresh(interval=60_000, key=f"teamec_refetch_wait_{target_ym}")
@@ -646,14 +652,15 @@ def render(year, month, client, db_ids=None, notion_ready=False):
             "support": st.number_input("応援控除（税抜・円）", min_value=0, value=keep.get("support", 0), step=1, key=prefix + "support"),
             "discount": st.number_input("保管費値引き（税抜・円）", min_value=0, value=keep.get("discount", 0), step=1, key=prefix + "discount"),
         }
-        st.markdown("**そのほかの控除**（理由と金額を入れて、何行でも足せます。金額は差し引く額を税抜で）")
+        st.markdown(f"**そのほかの控除**（理由と金額を入れて、何行でも足せます。金額は差し引く額を税抜で。"
+                    f"請求書には「{R.OTHER_DEDUCTION}」の1行で載り、理由は内訳明細に出ます）")
         ded_base = _editor_base(prefix + "deductions", deductions_now)
         ded_df = pd.DataFrame(ded_base, columns=["理由", "金額"]) if ded_base else pd.DataFrame(
             {"理由": pd.Series(dtype="str"), "金額": pd.Series(dtype="float64")})
         ded_df["金額"] = pd.to_numeric(ded_df["金額"])
         edited_ded = st.data_editor(
             ded_df, num_rows="dynamic", hide_index=True, key=prefix + "deductions", width=640,
-            column_config={"理由": st.column_config.TextColumn("理由（請求書の品名になります）", width=420, required=True),
+            column_config={"理由": st.column_config.TextColumn("理由（内訳明細に載ります）", width=420, required=True),
                            "金額": st.column_config.NumberColumn("金額（税抜・円）", min_value=0, step=1, width=180)})
         deductions_now = _records(edited_ded)
         try:
@@ -713,7 +720,8 @@ def render(year, month, client, db_ids=None, notion_ready=False):
                        {"出荷稼働日": active, "保管カウント": counts, "イレギュラー作業": irregular_work,
                         "依頼ごとの作業": event_rows, "依頼台帳": ledger_now, "返品の送料": returns_now, "その他": keep,
                         "依頼の明細": [{k: (float(v) if isinstance(v, Decimal) else v) for k, v in x.items()}
-                                       for x in request_lines]}, ver)
+                                       for x in request_lines],
+                        "控除": R.deduction_rows(deductions_now)}, ver)
     with st.expander("料金の根拠"):
         st.markdown(f"[新料金単価表]({R.SOURCE['source_url']})（{R.SOURCE['checked_at']}取得）・版 {ver['id']}")
         st.write(disp["source"])
@@ -796,7 +804,7 @@ def _issue_section(calc, result, source, client, year, month, prefix, db_ids, no
     csv_name = f"MF請求書_{R.CLIENT_NAME}_{inv_no}.csv"
     sheets = [(name, pd.DataFrame(rows), col) for name, rows, col in R.breakdown_sheets(
         calc["items"], result, inputs["出荷稼働日"], inputs["保管カウント"], inputs["イレギュラー作業"],
-        inputs.get("依頼の明細") or [], inputs.get("返品の送料") or [], year, month)]
+        inputs.get("依頼の明細") or [], inputs.get("返品の送料") or [], year, month, inputs.get("控除") or [])]
     xlsx_bytes = excel_export.build_breakdown_excel([{"費目": it["品名"], "金額": it["金額"]} for it in items], sheets)
     xlsx_name = f"内訳明細_{R.CLIENT_NAME}_{inv_no}.xlsx"
     evidence = review_bundle(calc, dict(inputs, 照合結果=result, 照合結果の読込元=source, 請求書ヘッダ=header), ver)

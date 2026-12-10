@@ -278,10 +278,14 @@ def extra_lines(year, month):
             for x in ver["extras"] if ym in x["months"]]
 
 
+OTHER_DEDUCTION = "その他控除"   # 汎用の控除の請求書上の品名（理由は内訳明細に出す）
+
+
 def deduction_rows(rows) -> list[tuple[str, int]]:
     """汎用の控除（理由・金額）の表を確かめる。空の行は飛ばす。理由と金額は両方必須、金額は差し引く額を正の数で。
 
     2026-12-10 本人指示：控除は種類が増えることがあるので、理由と金額を入れて何行でも計上できるようにする。
+    請求書の品名は変えない（「その他控除」1行にまとめる）。理由は内訳明細にだけ出す（同日 本人指示）。
     """
     out = []
     for r in rows or []:
@@ -314,12 +318,13 @@ def totals(lines, support=0, storage_discount=0, others=()):
     discount = amount(storage_discount, "保管費値引き", integer=True)
     if discount > storage:
         raise ValueError("保管費値引きは保管費の合計以下にしてください")
-    others = [(str(n), Decimal(int(v))) for n, v in others]
-    if support + discount + sum(v for _, v in others) > before:
+    others_sum = Decimal(sum(int(v) for _, v in others))
+    if support + discount + others_sum > before:
         raise ValueError("控除額の合計が請求額を超えています")
-    for name, value in (("応援控除", support), ("保管費値引き", discount), *others):
+    for name, value in (("応援控除", support), ("保管費値引き", discount), (OTHER_DEDUCTION, others_sum)):
         if value:
-            output.append({**line(name, value, 1, "控除", "式"), "金額": -int(value), "単価": -value})
+            detail = "、".join(f"{n} {int(v):,}円" for n, v in others) if name == OTHER_DEDUCTION else ""
+            output.append({**line(name, value, 1, "控除", "式", detail), "金額": -int(value), "単価": -value})
     subtotal = sum(x["金額"] for x in output)
     tax = yen(Decimal(subtotal) * TAX_RATE)
     return {"items": output, "management_base": base, "subtotal": subtotal,
@@ -726,7 +731,8 @@ def merge_lines(lines):
 
 
 # ---- 先方に送る内訳明細（Excel）のシート。どのシートも「名称 → 金額 → 理由」の列順（2026-10-08 本人指示）----
-def breakdown_sheets(items, result, active_days, counts, irregular_work, request_lines, return_rows, year, month):
+def breakdown_sheets(items, result, active_days, counts, irregular_work, request_lines, return_rows, year, month,
+                     deductions=()):
     """[(シート名, 行のリスト, 合計を出す列)]。社内の確認用の言葉（仮・要確認・自動など）は載せない。"""
     ver = version(year, month)
 
@@ -762,6 +768,7 @@ def breakdown_sheets(items, result, active_days, counts, irregular_work, request
                                          "運送会社": r.get("運送会社", ""), "到着日": r.get("到着日", "")}
                                         for r in return_rows if _on(r) and r.get("計上する送料") not in ("", None)
                                         and not pd_isna(r.get("計上する送料")) and int(r["計上する送料"])], "金額"))
+    sheets.append(("控除", [{"理由": n, "金額": -int(v)} for n, v in deductions], "金額"))
     piece = int(price("入庫：ピース納品", ver=ver))
     sheets.append(("入庫", [{"表示用コード": r.get("表示用コード", ""), "金額": r["数量"] * piece, "単価": piece, "数量": r["数量"],
                              "入庫日": r.get("入庫日", ""), "仕入先": r.get("仕入先", ""), "伝票番号": r.get("伝票番号", "")}
