@@ -51,12 +51,16 @@ def _root():
 
 
 def read_state(day_s):
+    return read_shared("weekend_ship_change_" + day_s.replace("-", ""))
+
+
+def read_shared(name):
     url, anon, key = _secret("SHARED_SECRETS_URL"), _secret("SHARED_SECRETS_ANON_KEY"), _secret("SHARED_SECRETS_KEY")
     if not (url and anon and key):
         return None, "共通の置き場の設定（SHARED_SECRETS_*）がありません"
     try:
         r = requests.post(url.rstrip("/") + "/rest/v1/rpc/shared_secret_get", timeout=15,
-                          json={"p_name": "weekend_ship_change_" + day_s.replace("-", ""), "p_reader": "streamlit"},
+                          json={"p_name": name, "p_reader": "streamlit"},
                           headers={"apikey": anon, "Authorization": "Bearer " + anon})
         r.raise_for_status()
         rows = r.json() or []
@@ -79,7 +83,44 @@ def send(cmd, body):
 
 day = datetime.datetime.now(JST).date().isoformat()
 st.title("📦 便種・個口の変更")
+
+
+def show_history():
+    """月ごとの履歴（倉庫のPCの担当が weekend_ship_change_history_YYYYMM に出す。2026-12-10 本人指示：
+    Team EC の請求で「システムから拾っていること・0件であること」が見て分かるように）。"""
+    st.markdown("[← 変更する画面へ戻る](?)")
+    today = datetime.datetime.now(JST).date()
+    months = []
+    y, m = today.year, today.month
+    for _ in range(6):
+        months.append(f"{y}-{m:02}")
+        y, m = (y - 1, 12) if m == 1 else (y, m - 1)
+    want = st.query_params.get("month", months[0])
+    month = st.selectbox("月", months, index=months.index(want) if want in months else 0, key="chg_hist_month")
+    kind = st.radio("種類", ["すべて", "Team EC", "パピー"], horizontal=True,
+                    index=["すべて", "Team EC", "パピー"].index(st.query_params.get("kind", "すべて"))
+                    if st.query_params.get("kind", "すべて") in ("すべて", "Team EC", "パピー") else 0, key="chg_hist_kind")
+    h, err = read_shared("weekend_ship_change_history_" + month.replace("-", ""))
+    if err:
+        st.error(err)
+        return
+    if not h:
+        st.warning(f"{month} の履歴はまだ出ていません（倉庫のPCの担当が出します。0件とは限りません）。")
+        return
+    rows = [r for r in h.get("rows", []) if kind == "すべて" or r.get("種類") == kind]
+    st.caption(f"{month}・{kind}：実行して終わった変更 {len(rows)}件（{h.get('updated_at', '')[:16].replace('T', ' ')} 時点）")
+    if rows:
+        import pandas as pd
+        st.table(pd.DataFrame(rows, columns=["番号", "日時", "種類", "便", "個口", "内容"]).set_index("番号"))
+    else:
+        st.info(f"{month} に、{kind if kind != 'すべて' else ''}の変更はありません。")
+
+
+if st.query_params.get("view") == "history":
+    show_history()
+    st.stop()
 st.caption("送り状を出したあとでも使えます。古い送り状の削除と、新しい送り状の発行・印刷までツールが行います。")
+st.markdown("[📜 履歴を見る](?view=history)")
 
 req = st.session_state.get("chg_req")
 if req:

@@ -830,3 +830,12 @@ def carry_ledger(new_rows, old_rows) -> list[dict]:
         return new_rows
     have = {str(r.get("依頼No") or "") for r in old_rows}
     return list(old_rows) + [r for r in new_rows if str(r.get("依頼No") or "") not in have]
+
+
+CHANGE_PAGE = "/便種・個口の変更"   # 汎用コンバーターの「便種・個口の変更」ページ（pages/24）
+
+
+def change_history_url(target_ym: str) -> str:
+    """便種・個口の変更ページの履歴（その月の Team EC の分）を開くリンク。"""
+    from urllib.parse import urlencode
+    return CHANGE_PAGE + "?" + urlencode({"view": "history", "month": target_ym, "kind": "Team EC"})

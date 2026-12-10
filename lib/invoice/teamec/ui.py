@@ -502,11 +502,20 @@ def render(year, month, client, db_ids=None, notion_ready=False):
             except ValueError as exc:
                 st.error(str(exc))
 
-            st.markdown(f"##### 配送変更依頼 ｜ [シートを開く]({links.get('配送変更依頼', '')})")
+            st.markdown(f"##### 配送変更依頼 ｜ [シートを開く]({links.get('配送変更依頼', '')}) ｜ "
+                        f"[履歴を見る]({R.change_history_url(target_ym)})")
             if sheets_init["配送変更"]:
                 sheets_now["配送変更"] = _confirm_table(prefix + "sh_changes", "配送変更", sheets_now["配送変更"])
+            tool = ((result or {}).get("台帳") or {}).get("変更ツール")
+            if tool is None:
+                tool_text = "便種・個口の変更ツールの記録：この照合結果は対応前です（「最新に取り直す」で対応します）"
+            elif not tool.get("確認"):
+                tool_text = "便種・個口の変更ツールの記録：読めていません（0件とは限りません。「履歴を見る」で確かめてください）"
+            else:
+                tool_text = f"便種・個口の変更ツールの記録：{tool['件数']}件（記録を確認済み）"
             st.caption(f"小計：{sum(x['金額'] for x in _sheet_lines('配送変更')):,}円"
-                       f"（伝票番号がEシスの注文IDに当たる行 {len(sheets_init['配送変更'])}件）")
+                       f"（共有シートで伝票番号がEシスの注文IDに当たる行と、変更ツールの実行を合わせて "
+                       f"{len(sheets_init['配送変更'])}件）　{tool_text}")
 
         st.markdown("##### 新商品 初期設定 ｜ Eシスの棚番")
         if new_items.get("状態") == "取得済":

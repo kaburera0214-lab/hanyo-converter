@@ -681,3 +681,8 @@ def test_shipping_change_table_shows_where_it_came_from():
     rows = R.sheet_tables(dict(RESULT_WITH_LEDGER, 台帳=led), VER)["配送変更"]
     assert rows[0]["出典"] == "変更ツール"
     assert R.sheet_tables(RESULT_WITH_LEDGER, VER)["配送変更"][0]["出典"] == "共有シート"   # 古い照合結果
+
+
+def test_change_history_link_opens_team_ec_history_of_the_month():
+    url = R.change_history_url("2026-11")
+    assert url.startswith("/便種・個口の変更?") and "view=history" in url and "month=2026-11" in url and "kind=Team+EC" in url
