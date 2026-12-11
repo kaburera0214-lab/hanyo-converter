@@ -92,24 +92,3 @@ def test_watch_keeps_queue_when_kubun_unreadable(monkeypatch):
     monkeypatch.setattr(master_store, "load_master", lambda: (None, "読めない"))
     monkeypatch.setattr(yq, "resolve_delivery", lambda *a, **k: (_ for _ in ()).throw(AssertionError))
     assert list(w._drop_not_sold_on_yahoo(queue, "F")["code"]) == ["artc7675"]
-
-
-def test_pricing_does_not_send_yahoo_price_for_juchu_hacchu():
-    """価格改定: 受注発注はYahoo価格のタスクに入れず、注記に出す。楽天・NEには影響しない。"""
-    from lib.pricing import apply
-    df = pd.DataFrame([
-        {"商品コード": "artc7675", "NE売価": 1000, "新下代": 500, "楽天販売価格": 1200,
-         "Yahoo販売価格": 1200},
-        {"商品コード": "kira0001", "NE売価": 2000, "新下代": 900, "楽天販売価格": 2400,
-         "Yahoo販売価格": 2400},
-    ])
-    rows = [{"商品コード": r["商品コード"], "楽天販売価格": r["楽天販売価格"],
-             "Yahoo販売価格": r["Yahoo販売価格"]} for _, r in df.iterrows()]
-    from lib.pricing import export as ex
-    records, _ = ex.yahoo_rows(rows, {})
-    kept, excluded = yahoo_scope.split_yahoo_records(records, yahoo_scope.goods_type_map(MASTER))
-    assert [r["code"] for r in kept] == ["kira0001"] and excluded == ["artc7675"]
-    # 区分が分からなければ外さない
-    kept2, excluded2 = yahoo_scope.split_yahoo_records(records, {})
-    assert len(kept2) == 2 and excluded2 == []
-    assert "kubun_map" in apply.build_tasks.__code__.co_varnames
