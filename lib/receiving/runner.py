@@ -223,21 +223,6 @@ def _yahoo_delivery(task, results, failed, on_step):
     rows = (task or {}).get("rows") or []
     if not rows:
         return
-    # NEの商品区分が受注発注の商品はYahooで売らない（正本 lib/yahoo_scope.py）。
-    # Yahooを読む前に外し、控えにも積まない。控えに残っていた分は理由つきで外す。
-    from lib import yahoo_scope
-    kubun = task.get("goods_type") or {}
-    excluded = [r for r in rows if yahoo_scope.not_sold_on_yahoo(r["code"], kubun)]
-    if excluded:
-        _resolve_delivery(task.get("folder"), [r["code"] for r in excluded],
-                          reason="juchu_hacchu")
-        shown = "、".join(r["code"] for r in excluded[:10])
-        results.append({
-            "ステップ": STEP_YAHOO_DELIVERY, "対象": f"{len(excluded)}件（{shown}）",
-            "状態": "スキップ", "メッセージ": yahoo_scope.REASON + "（NEの商品区分で判定）"})
-        rows = [r for r in rows if r not in excluded]
-        if not rows:
-            return
     target = f"{len(rows)}件"
     try:
         from lib.yahoo_api import client as yclient, item_upload, items as yitems
@@ -408,13 +393,13 @@ def _enqueue_delivery(folder, plan):
         pass
 
 
-def _resolve_delivery(folder, codes, reason=None):
+def _resolve_delivery(folder, codes):
     """触る必要が無いと分かったコードを、反映確認待ちの控えから外す。"""
     if not folder or not codes:
         return
     try:
         from lib.receiving import yahoo_queue as yq
-        yq.resolve_delivery(codes, folder, **({"reason": reason} if reason else {}))
+        yq.resolve_delivery(codes, folder)
     except Exception:  # noqa: BLE001
         pass
 

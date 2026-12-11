@@ -15,10 +15,6 @@
   残って最古が STALE_DAYS 以上      → 異常終了（GitHub Actionsを失敗させ、監視を赤にする）
   現在値を読めなかった              → 「反映済み」に丸めず未確認のまま残す
 
-NEの商品区分が受注発注の商品はYahooで売らない運用なので（正本 lib/yahoo_scope.py）、
-キューに残っていても確認せず、理由 juchu_hacchu でアーカイブへ外す。区分は週次の
-商品マスタ（master_auto_*）から読む。読めなければ外さない（推測で対象外に丸めない）。
-
 ここが失敗するのは処理エラーではなく「Yahooへ反映されないまま放置されている」の意味。
 主な原因は、商品がYahoo未登録、プロダクトカテゴリ未設定などでアップロードが弾かれること。
 
@@ -38,7 +34,7 @@ sys.path.insert(0, ROOT)
 from batch import st_shim                          # noqa: E402
 st_shim.install()                                  # libのimportより前に差し替える
 
-from lib import mall_routes, master_store, yahoo_scope  # noqa: E402
+from lib import mall_routes, master_store          # noqa: E402
 from lib.pricing import masters                    # noqa: E402
 from lib.receiving import yahoo_queue as yq        # noqa: E402
 from lib.yahoo_api import items as yitems          # noqa: E402
@@ -87,23 +83,6 @@ def _reflected_codes(df, group_no):
     return done, pending
 
 
-def _drop_not_sold_on_yahoo(df, folder):
-    """受注発注（Yahooで売らない）をキューから外し、残りを返す。"""
-    master, meta = master_store.load_master()
-    kubun = yahoo_scope.goods_type_map(master)
-    if not kubun:
-        print(f"{TAG} WARN: 商品マスタから商品区分を読めないため、受注発注の除外はしません（{meta}）",
-              file=sys.stderr, flush=True)
-        return df
-    codes = [str(c).strip() for c in df["code"] if yahoo_scope.not_sold_on_yahoo(c, kubun)]
-    if not codes:
-        return df
-    n = yq.resolve_delivery(codes, folder, reason="juchu_hacchu")
-    print(f"{TAG} {yahoo_scope.REASON}: {n}件をキューから外しました（{'、'.join(codes[:10])}）",
-          flush=True)
-    return yq.load_delivery(folder)
-
-
 def alert_today(age, stale_days=None):
     """滞留の通知を出す日か。しきい値に達した日と、そこから7日ごとだけ。
 
@@ -130,11 +109,6 @@ def main():
         # 設定が無いと全件「読めず」になり、未反映と見分けがつかない。処理の失敗として落とす
         raise RuntimeError("GitHub の Secrets に YAHOO_CLIENT_ID / YAHOO_CLIENT_SECRET / "
                            "YAHOO_SELLER_ID のどれかが登録されていません（Yahooの現在値を読めません）")
-
-    df = _drop_not_sold_on_yahoo(df, folder)
-    if len(df) == 0:
-        print(f"{TAG} OK: 反映確認待ちなし", flush=True)
-        return 0
 
     done, pending = _reflected_codes(df, _group_no(folder))
     if done:
@@ -173,8 +147,8 @@ def main():
               file=sys.stderr, flush=True)
         _alert(f"[info][title]Yahoo配送グループが{age}日間ずっと未反映です（{len(df)}件）[/title]"
                f"NEと楽天は便種が変わっているのに、Yahooの送料設定だけ旧のままです。\n"
-               f"下の内訳を見てください（番号違い＝アップロードが弾かれた可能性・"
-               f"未登録・読めず＝点検側の問題）。\n{detail}{link}[/info]")
+               f"アップロードが弾かれている可能性があります（Yahoo未登録・"
+               f"プロダクトカテゴリ未設定など）。\n{detail}{link}[/info]")
         return 1
 
     print(f"{TAG} OK: {len(df)}件が反映待ち（最古{age}日前・しきい値{yq.STALE_DAYS}日未満）",
