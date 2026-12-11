@@ -85,3 +85,28 @@ def test_goods_item_set_stops_when_value_moved():
     out = w.job_goods_item_set({"item_no": 4, "items": [{"code": "k1", "value": "THRU", "expect": "L"}]}, B())
     assert not out["ok"] and out["error"] == "moved"
     assert "api_v1_master_goods/upload" not in calls
+
+
+def test_add_row_xml_has_goods_qty_and_zero_price():
+    x = w.add_row_xml(2, "4920520992103", "ラッピング袋【M】", 1)
+    assert '<receive_order_row_no value="2">' in x and "<receive_order_row_quantity>1<" in x
+    assert "<receive_order_row_unit_price>0<" in x and "receiveorder_base" not in x
+
+
+class AddBudget(FakeBudget):
+    def call(self, ep, params=None):
+        if ep == "api_v1_master_goods/search":
+            return {"data": [{"goods_id": "bag", "goods_name": "袋"}]}
+        return super().call(ep, params)
+
+
+def test_add_row_skips_when_the_goods_is_already_there():
+    b = AddBudget([_base("1")], [_row("1", "1", "bag", "1")])
+    out = w.job_add_row({"ops": [{"order_id": "1", "goods_id": "bag", "quantity": 1}]}, b)
+    assert out["results"][0]["error"] == "exists" and b.updates == []
+
+
+def test_add_row_uses_the_next_row_number():
+    b = AddBudget([_base("1")], [_row("1", "1", "train", "1")])
+    out = w.job_add_row({"ops": [{"order_id": "1", "goods_id": "bag", "quantity": 1}]}, b)
+    assert out["ok"] and '<receive_order_row_no value="2">' in b.updates[0]["data"]

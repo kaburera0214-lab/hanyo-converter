@@ -1180,7 +1180,68 @@ def job_row_qty(job, budget):
     return {"ok": all(r["ok"] for r in results), "results": results, "rows_after": after}
 
 
-JOBS = {"stock_adjust": job_stock_adjust, "goods_items": job_goods_items, "goods_item_set": job_goods_item_set, "open_rows": job_open_rows, "row_qty": job_row_qty, "order_prep": job_order_prep, "order_upload": job_order_upload,
+ADD_ROW_MAX = 10
+
+
+def add_row_xml(row_no, goods_id, goods_name, quantity, unit_price=0):
+    """受注明細に1行足す update の data（XML）。今ある行番号より大きい番号を渡す。"""
+    q = int(quantity)
+    if q < 1 or q > 20:
+        raise ValueError("数は1〜20です")
+    return ('<?xml version="1.0" encoding="utf-8"?><root><receiveorder_row>'
+            '<receive_order_row_no value="{}">'
+            '<receive_order_row_goods_id>{}</receive_order_row_goods_id>'
+            '<receive_order_row_goods_name>{}</receive_order_row_goods_name>'
+            '<receive_order_row_quantity>{}</receive_order_row_quantity>'
+            '<receive_order_row_unit_price>{}</receive_order_row_unit_price>'
+            '</receive_order_row_no></receiveorder_row></root>').format(
+                int(row_no), escape(str(goods_id)), escape(str(goods_name)), q, int(unit_price))
+
+
+def job_add_row(job, budget):
+    """受注明細に商品の行を足す（ラッピング袋の付け漏れなど）。ops=[{"order_id","goods_id","quantity"}]。
+    その商品の行が既にある伝票・出荷確定済み・キャンセルの伝票には足さない（二重に足さない）。"""
+    ops = job.get("ops") or []
+    if not ops or len(ops) > ADD_ROW_MAX:
+        raise ValueError("ops は1〜{}件です".format(ADD_ROW_MAX))
+    ids = sorted({str(o["order_id"]) for o in ops})
+    codes = sorted({str(o["goods_id"]) for o in ops})
+    master = {str(r["goods_id"]): r for r in search_all(budget, "api_v1_master_goods/search",
+                                                         ["goods_id", "goods_name"], {"goods_id-in": ",".join(codes)})}
+    fresh = _fresh_many(budget, ids)
+    rows = search_all(budget, ROW_EP, ROW_FIELDS, {"receive_order_row_receive_order_id-in": ",".join(ids)})
+    results = []
+    for op in ops:
+        oid, gid = str(op["order_id"]), str(op["goods_id"])
+        mine = [r for r in rows if str(r["receive_order_row_receive_order_id"]) == oid]
+        base = fresh.get(oid)
+        res = {"order_id": oid, "goods_id": gid}
+        if gid not in master:
+            res.update(ok=False, error="no_goods")
+        elif not base or str(base.get("receive_order_cancel_type_id")) != "0":
+            res.update(ok=False, error="gone")
+        elif int(base.get("receive_order_order_status_id") or 0) >= 50:
+            res.update(ok=False, error="shipped")
+        elif any(str(r["receive_order_row_goods_id"]) == gid and str(r["receive_order_row_cancel_flag"]) == "0" for r in mine):
+            res.update(ok=False, error="exists")
+        elif job.get("dry_run"):
+            res.update(ok=True, dry_run=True, next_row=max([int(r["receive_order_row_no"]) for r in mine] or [0]) + 1)
+        else:
+            no = max([int(r["receive_order_row_no"]) for r in mine] or [0]) + 1
+            try:
+                budget.call(UPDATE_EP, {"receive_order_id": oid,
+                                        "receive_order_last_modified_date": base["receive_order_last_modified_date"],
+                                        "data": add_row_xml(no, gid, master[gid]["goods_name"], op["quantity"])})
+                res.update(ok=True, row_no=no)
+            except Exception as exc:  # noqa: BLE001
+                res.update(ok=False, error=type(exc).__name__, detail=str(exc)[:300])
+        results.append(res)
+    after = [] if job.get("dry_run") else search_all(budget, ROW_EP, ROW_FIELDS,
+                                                      {"receive_order_row_receive_order_id-in": ",".join(ids)})
+    return {"ok": all(r["ok"] for r in results), "results": results, "rows_after": after}
+
+
+JOBS = {"stock_adjust": job_stock_adjust, "goods_items": job_goods_items, "goods_item_set": job_goods_item_set, "open_rows": job_open_rows, "row_qty": job_row_qty, "add_row": job_add_row, "order_prep": job_order_prep, "order_upload": job_order_upload,
         "ping": job_ping, "snapshot": job_snapshot, "apply": job_apply, "ship": job_ship,
         "holds": job_holds, "inspect": job_inspect, "fields": job_fields, "csvsrc": job_csvsrc, "history": job_history, "shipped_list": job_shipped_list, "confirm_peek": job_confirm_peek, "wait_reasons": job_wait_reasons, "confirm_stats": job_confirm_stats, "dokon_peek": job_dokon_peek, "exit": job_exit}
 
