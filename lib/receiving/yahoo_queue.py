@@ -150,8 +150,9 @@ def clear_delivery(folder_id):
                   "yahoo_delivery", folder_id)
 
 
-def resolve_delivery(codes, folder_id):
-    """反映が確認できたコードだけをキューから外す（内容はアーカイブへ退避）。
+def resolve_delivery(codes, folder_id, reason="reflected"):
+    """反映が確認できた（または対象外と分かった）コードだけをキューから外す
+    （内容はアーカイブへ退避。ファイル名に外した理由 reason を入れる）。
 
     キュー全体を空にする clear_delivery と違い、**確認できたものだけ**を消す。
     まとめて空にすると、反映されていない行まで「済んだこと」になってしまう。
@@ -168,7 +169,7 @@ def resolve_delivery(codes, folder_id):
     arch_id = drive_master.get_or_create_folder(ARCHIVE_FOLDER, folder_id)
     stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
     data = cur[hit].to_csv(index=False, lineterminator=CRLF).encode(_ENCODING, errors="replace")
-    drive_master.upload_bytes(data, f"yahoo_delivery_reflected_{stamp}.csv", arch_id, "text/csv")
+    drive_master.upload_bytes(data, f"yahoo_delivery_{reason}_{stamp}.csv", arch_id, "text/csv")
     _save(cur[~hit], DELIVERY_PENDING, folder_id)
     return int(hit.sum())
 

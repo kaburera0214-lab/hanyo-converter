@@ -153,6 +153,14 @@ def _yahoo_group_no():
     return {"宅配便": str(_settings.get("yahoo_group_takuhai", "")).strip(),
             "メール便": str(_settings.get("yahoo_group_mail", "")).strip()}
 
+
+def _goods_type_map():
+    """商品コード → NEの商品区分（受注発注はYahooで売らない。正本 lib/yahoo_scope.py）。
+    マスタが読めない・区分の列が無いときは空（＝除外しない。推測で外さない）。"""
+    from lib import yahoo_scope
+    df, _meta = master_store.load_master()
+    return yahoo_scope.goods_type_map(df)
+
 with st.expander("🔐 NE API接続（管理者用）", expanded=False):
     from lib.ne_api import usage as ne_usage
     ne_usage.render(compact=True)   # 課金監視（無料枠1000回/月。超過時はChatworkに自動通知）
@@ -447,7 +455,7 @@ if len(_yd):
                          for _, r in _yd.iterrows()]
                 with st.spinner("Yahooへ送信中…"):
                     _rs, _ = runner.execute({"yahoo_delivery": {
-                        "rows": _rows, "group_no": _ygn,
+                        "rows": _rows, "group_no": _ygn, "goods_type": _goods_type_map(),
                         "group_bins": _settings.get(mall_routes.YAHOO_GROUP_BINS_KEY) or {},
                         "folder": product_folder, "force_category": _force_cat}})
                 # 画面に出しっぱなしにすると、次に別のボタンを押した再実行で消える。
@@ -1165,6 +1173,7 @@ if plan_rows and not _plan_stale:
                              for d in dv_rows],
                     "group_no": _yahoo_group_no(),
                     "group_bins": _settings.get(mall_routes.YAHOO_GROUP_BINS_KEY) or {},
+                    "goods_type": _goods_type_map(),   # 受注発注はYahooで売らない
                     "folder": product_folder,   # 反映確認待ちの控えを積む先
                 } if dv_rows else {},
             }
