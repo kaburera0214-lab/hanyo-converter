@@ -13,6 +13,8 @@ Yahooで売らない商品の正本（2026-12-11 ユーザー決定の運用）�
 使っている所:
   - 入荷登録⑥ Yahoo配送グループ（lib/receiving/runner.py）
   - 毎朝の反映確認（batch/yahoo_queue_watch.py）
+  - 価格改定の Yahoo 販売価格（API: lib/pricing/apply.py の build_tasks／
+    バックアップの yahoo_data.csv: pages/20_💰_価格改定.py）
 """
 from lib.pricing import masters
 
@@ -42,6 +44,15 @@ def goods_type_map(master_df):
         if parent not in out and len(kinds) == 1:
             out[parent] = next(iter(kinds))
     return out
+
+
+def split_yahoo_records(records, kubun_map):
+    """Yahooへ送る価格の行 [{code, price}] から受注発注を外す。返り値: (残す行, 外したコード)。"""
+    kept, excluded = [], []
+    for r in records:
+        (excluded.append(r["code"]) if not_sold_on_yahoo(r["code"], kubun_map)
+         else kept.append(r))
+    return kept, excluded
 
 
 def not_sold_on_yahoo(code, kubun_map):

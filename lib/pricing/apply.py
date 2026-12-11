@@ -58,7 +58,7 @@ def mall_rows_of(changed):
              "Yahoo販売価格": r["新販売価格"]} for _, r in changed.iterrows()]
 
 
-def build_tasks(result_df, sku_table, include_unchanged=False, systems=None):
+def build_tasks(result_df, sku_table, include_unchanged=False, systems=None, kubun_map=None):
     """確定した結果表 → API実行タスク一式。
 
     systems: 実行対象 {"ne","rakuten","yahoo"} の部分集合（Noneなら全部）。
@@ -66,13 +66,16 @@ def build_tasks(result_df, sku_table, include_unchanged=False, systems=None):
       notes["rakuten_missing"] … 楽天SKU番号が分からず対象外にした商品コード（CSVと同じ判定）
       notes["yahoo_diff"]      … 同一親でSKU間の価格が割れた親コード（Yahooは最高値を採用）
       notes["ne_skipped"]      … 売価か原価が空でNEに送れない商品コード（NEは空値を送らない）
+      notes["yahoo_juchu_hacchu"] … NEの商品区分が受注発注のためYahooへ送らない親コード
+                                  （受注発注はYahooで売らない。正本 lib/yahoo_scope.py）
+    kubun_map: lib.yahoo_scope.goods_type_map の結果。無ければ除外しない（推測で外さない）。
 
     ※送料無料フラグ（直送タブ）はAPIでは設定しない。価格のみの更新になる。
     """
     systems = set(systems or ALL_SYSTEMS)
     ok, changed = split_targets(result_df, include_unchanged)
     tasks = {}
-    notes = {"rakuten_missing": [], "yahoo_diff": [], "ne_skipped": []}
+    notes = {"rakuten_missing": [], "yahoo_diff": [], "ne_skipped": [], "yahoo_juchu_hacchu": []}
 
     if "ne" in systems:
         ne_rows = []
@@ -97,7 +100,9 @@ def build_tasks(result_df, sku_table, include_unchanged=False, systems=None):
             "対象コード": [code for _sku, _renkei, _price, code in groups[parent]],
         } for parent in order]
     if "yahoo" in systems:
+        from lib import yahoo_scope
         records, diff = ex.yahoo_rows(mall, sku_table)
+        records, notes["yahoo_juchu_hacchu"] = yahoo_scope.split_yahoo_records(records, kubun_map)
         notes["yahoo_diff"] = diff
         tasks["yahoo_price"] = {r["code"]: int(r["price"]) for r in records}
     return tasks, notes

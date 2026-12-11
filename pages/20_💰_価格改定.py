@@ -32,7 +32,7 @@ st.caption("インプットCSV（JAN・新下代）→ 新販売価格を計算�
            "反映した内容はDriveの「価格改定履歴」に自動でバックアップされます。"
            f"　（app更新: {_build}）")
 
-from lib import master_store, pending_retry_ui
+from lib import master_store, pending_retry_ui, yahoo_scope
 from lib.invoice import csv_import
 from lib.ne_api import client as ne_client, goods as ne_goods, setgoods as ne_setgoods, usage as ne_usage
 from lib.pricing import (apply, calc, export as ex, masters, page_text_check as ptc, pipeline,
@@ -302,6 +302,12 @@ with st.expander("📚 NE商品マスタ（全機能共通・実行時に最新�
         st.rerun()
 
 
+def _kubun_map():
+    """商品コード → NEの商品区分（受注発注はYahooで売らない）。読めなければ空＝除外しない。"""
+    df, _meta = master_store.load_master()
+    return yahoo_scope.goods_type_map(df)
+
+
 def get_master_lookup():
     """実行時にDriveの最新商品マスタを読み込み、突合用の索引を返す。
     返り値: (jan_map, code_info)。読めない場合は (None, None) でエラー表示済み。"""
@@ -499,6 +505,8 @@ def build_output_files(result_df, include_unchanged, free_shipping=False):
 
     rak_records, rak_missing = ex.rakuten_rows(mall_rows, sku_table)
     yah_records, yah_diff = ex.yahoo_rows(mall_rows, sku_table)
+    # 受注発注はYahooで売らない（正本 lib/yahoo_scope.py）。APIと同じくCSVにも載せない
+    yah_records, _yah_juchu = yahoo_scope.split_yahoo_records(yah_records, _kubun_map())
     if rak_missing:
         st.warning(f"🔴 楽天CSVから {len(rak_missing)}件 を除外しました"
                    f"（楽天のSKU番号が未取得の枝番付き商品）: {', '.join(rak_missing[:10])}"
@@ -642,7 +650,8 @@ def confirm_and_apply(result_df, key_prefix, tab_label,
 
     avail = _api_available()
     systems = {name for name, ok in avail.items() if ok}
-    tasks, notes = apply.build_tasks(result_df, sku_table, include_unchanged, systems)
+    tasks, notes = apply.build_tasks(result_df, sku_table, include_unchanged, systems,
+                                     kubun_map=_kubun_map())
     if "rakuten" in systems and variant["apply"]:
         tasks["rakuten_price"] = vc.merge_rakuten_tasks(
             tasks.get("rakuten_price"), vc.to_rakuten_tasks(variant["apply"]))
@@ -670,6 +679,11 @@ def confirm_and_apply(result_df, key_prefix, tab_label,
                    + "、".join(notes["rakuten_missing"][:10])
                    + (" …" if len(notes["rakuten_missing"]) > 10 else "")
                    + "　→ 📡「楽天から現在価格を取得」を押すとSKU番号も取得されます。")
+    if notes["yahoo_juchu_hacchu"]:
+        st.info(f"🟡 NEの商品区分が受注発注の {len(notes['yahoo_juchu_hacchu'])}件 は、"
+                f"{yahoo_scope.REASON}（Yahoo価格を送りません）: "
+                + "、".join(notes["yahoo_juchu_hacchu"][:10])
+                + (" …" if len(notes["yahoo_juchu_hacchu"]) > 10 else ""))
     if notes["ne_skipped"]:
         st.warning(f"🟢 売価か原価が空のため NE に送れない {len(notes['ne_skipped'])}件: "
                    + "、".join(notes["ne_skipped"][:10]))
