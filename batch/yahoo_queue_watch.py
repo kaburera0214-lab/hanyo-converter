@@ -15,8 +15,11 @@
   残って最古が STALE_DAYS 以上      → 異常終了（GitHub Actionsを失敗させ、監視を赤にする）
   現在値を読めなかった              → 「反映済み」に丸めず未確認のまま残す
 
+Yahooは「登録されていれば更新してよい、未登録なら無視」の運用（2026-12-11 ユーザー）。未登録の商品は、価格改定と同じく対象外として
+キューから外す（アーカイブに理由 unregistered で残す）。待っても解消せず、直す送料設定も無いため。
+
 ここが失敗するのは処理エラーではなく「Yahooへ反映されないまま放置されている」の意味。
-主な原因は、商品がYahoo未登録、プロダクトカテゴリ未設定などでアップロードが弾かれること。
+主な原因は、プロダクトカテゴリ未設定などでアップロードが弾かれること。
 
 必要な環境変数（GitHub Secrets / ローカルのenv）:
   GOOGLE_REFRESH_TOKEN / GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET  … Drive認証
@@ -59,9 +62,9 @@ def _group_no(folder):
 
 
 def _reflected_codes(df, group_no):
-    """反映が確認できたコードと、確認できなかった行の説明を返す。"""
+    """反映が確認できたコード・Yahoo未登録で対象外のコード・確認できなかった行の説明を返す。"""
     current = yitems.get_item_status(list(df["code"]))
-    done, pending = [], []
+    done, unregistered, pending = [], [], []
     for _, row in df.iterrows():
         code = str(row["code"]).strip()
         want = yq.expected_no(row, group_no)
@@ -71,7 +74,7 @@ def _reflected_codes(df, group_no):
         if reflected:
             done.append(code)
         elif info["state"] == yitems.STATE_NOT_FOUND:
-            pending.append(f"{code}: Yahoo未登録（商品を登録するまで反映できません）")
+            unregistered.append(code)
         elif info["state"] != yitems.STATE_OK:
             # 読めなかった理由をそのまま出す（2026-12-09: Secrets 未設定が
             # 「現在値を読めず」だけで9日間出続け、原因が分からなかった）
@@ -80,7 +83,7 @@ def _reflected_codes(df, group_no):
         else:
             pending.append(f"{code}: 現在No.{info['postage_set'] or '未設定'} "
                            f"/ あるべきNo.{want or '不明'}")
-    return done, pending
+    return done, unregistered, pending
 
 
 def alert_today(age, stale_days=None):
@@ -110,10 +113,15 @@ def main():
         raise RuntimeError("GitHub の Secrets に YAHOO_CLIENT_ID / YAHOO_CLIENT_SECRET / "
                            "YAHOO_SELLER_ID のどれかが登録されていません（Yahooの現在値を読めません）")
 
-    done, pending = _reflected_codes(df, _group_no(folder))
+    done, unregistered, pending = _reflected_codes(df, _group_no(folder))
     if done:
         n = yq.resolve_delivery(done, folder)
         print(f"{TAG} 反映を確認: {n}件（{'、'.join(done[:10])}）", flush=True)
+    if unregistered:
+        n = yq.resolve_delivery(unregistered, folder, reason=yq.REASON_UNREGISTERED)
+        print(f"{TAG} Yahoo未登録のため対象外: {n}件（{'、'.join(unregistered[:10])}）",
+              flush=True)
+    if done or unregistered:
         df = yq.load_delivery(folder)
 
     if len(df) == 0:
@@ -147,8 +155,8 @@ def main():
               file=sys.stderr, flush=True)
         _alert(f"[info][title]Yahoo配送グループが{age}日間ずっと未反映です（{len(df)}件）[/title]"
                f"NEと楽天は便種が変わっているのに、Yahooの送料設定だけ旧のままです。\n"
-               f"アップロードが弾かれている可能性があります（Yahoo未登録・"
-               f"プロダクトカテゴリ未設定など）。\n{detail}{link}[/info]")
+               f"下の内訳を見てください（番号違い＝アップロードが弾かれた可能性・"
+               f"プロダクトカテゴリ未設定など／読めず＝点検側の問題）。\n{detail}{link}[/info]")
         return 1
 
     print(f"{TAG} OK: {len(df)}件が反映待ち（最古{age}日前・しきい値{yq.STALE_DAYS}日未満）",

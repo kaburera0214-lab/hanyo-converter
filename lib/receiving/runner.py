@@ -245,13 +245,18 @@ def _yahoo_delivery(task, results, failed, on_step):
                 "メッセージ": "Yahoo側はすでにこの便種の配送グループです。"
                              "キャリアを勝手に変えないため対象外にしました。"})
         if plan.not_found:
+            # Yahooは「登録されていれば更新してよい、未登録なら無視」の運用（2026-12-11 ユーザー）。
+            # 価格改定（⑤の it-02002）と同じ扱い。商品区分（受注発注など）では判断しない。
+            # 「失敗」にも控えにもしない。控えに積むと、待っても解消しないまま毎朝の点検が
+            # 赤になり続ける（2026-12-11 artc7675 で14日間）。
+            _resolve_delivery(task.get("folder"), [r["code"] for r in plan.not_found],
+                              reason=yq_reason_unregistered())
             shown = "、".join(r["code"] for r in plan.not_found[:10])
             results.append({
                 "ステップ": STEP_YAHOO_DELIVERY, "対象": f"{len(plan.not_found)}件（{shown}）",
-                "状態": "失敗",
-                "メッセージ": "Yahooにこの商品が登録されていません。"
-                             "商品を登録するまで配送グループは反映できません"
-                             "（待っても解消しないので、ここで報告しています）。"})
+                "状態": "スキップ",
+                "メッセージ": "Yahooにこの商品が登録されていないため、"
+                             "配送グループ更新の対象外にしました。"})
         for r in plan.unknown:
             results.append({
                 "ステップ": STEP_YAHOO_DELIVERY, "対象": r["code"], "状態": "失敗",
@@ -386,20 +391,25 @@ def _enqueue_delivery(folder, plan):
 
         rows = [{"code": r["code"],
                  yq.DELIVERY_VALUE_COLUMN: ex.YAHOO_DELIVERY_VALUE.get(r["便種"], r["便種"])}
-                for r in (plan.to_update + plan.not_found + plan.unknown)]
+                for r in (plan.to_update + plan.unknown)]   # 未登録は対象外なので積まない
         if rows:
             yq.append_delivery(rows, folder)
     except Exception:  # noqa: BLE001
         pass
 
 
-def _resolve_delivery(folder, codes):
+def yq_reason_unregistered():
+    from lib.receiving import yahoo_queue as yq
+    return yq.REASON_UNREGISTERED
+
+
+def _resolve_delivery(folder, codes, reason=None):
     """触る必要が無いと分かったコードを、反映確認待ちの控えから外す。"""
     if not folder or not codes:
         return
     try:
         from lib.receiving import yahoo_queue as yq
-        yq.resolve_delivery(codes, folder)
+        yq.resolve_delivery(codes, folder, **({"reason": reason} if reason else {}))
     except Exception:  # noqa: BLE001
         pass
 
