@@ -153,10 +153,13 @@ def main():
     if age >= yq.STALE_DAYS:
         print(f"{TAG} NG: {len(df)}件が最長{age}日間、Yahooへ未反映\n{detail}",
               file=sys.stderr, flush=True)
-        _alert(f"[info][title]Yahoo配送グループが{age}日間ずっと未反映です（{len(df)}件）[/title]"
-               f"NEと楽天は便種が変わっているのに、Yahooの送料設定だけ旧のままです。\n"
-               f"下の内訳を見てください（番号違い＝アップロードが弾かれた可能性・"
-               f"プロダクトカテゴリ未設定など／読めず＝点検側の問題）。\n{detail}{link}[/info]")
+        # 通知は3日目と以後7日ごとだけ（毎回出すとデスクに同じ件が並ぶ。12/11 に手動実行の分も
+        # 1件ずつ増えていた）。出さない日も非ゼロ終了するので、稼働監視の赤は毎日残る。
+        if alert_today(age):
+            _alert(f"[info][title]Yahoo配送グループが{age}日間ずっと未反映です（{len(df)}件）[/title]"
+                   f"NEと楽天は便種が変わっているのに、Yahooの送料設定だけ旧のままです。\n"
+                   f"下の内訳を見てください（番号違い＝アップロードが弾かれた可能性・"
+                   f"プロダクトカテゴリ未設定など／読めず＝点検側の問題）。\n{detail}{link}[/info]")
         return 1
 
     print(f"{TAG} OK: {len(df)}件が反映待ち（最古{age}日前・しきい値{yq.STALE_DAYS}日未満）",

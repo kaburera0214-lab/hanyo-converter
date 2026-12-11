@@ -79,3 +79,10 @@ def test_classify_still_separates_unregistered():
                         {"artc7675": _status(yitems.STATE_NOT_FOUND)},
                         {"宅配便": "1"}, {"1": "宅配便"})
     assert [r["code"] for r in plan.not_found] == ["artc7675"] and plan.to_update == []
+
+
+def test_stale_alert_is_thinned_out(monkeypatch):
+    """滞留の通知は alert_today の日だけ出す（関数を作っただけで呼んでいなかった）。"""
+    import inspect
+    assert "alert_today(age)" in inspect.getsource(w.main)
+    assert [d for d in range(0, 20) if w.alert_today(d, 3)] == [3, 10, 17]
