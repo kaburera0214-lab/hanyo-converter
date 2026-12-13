@@ -83,15 +83,16 @@ def send(day_s, cmd, step, extra=None):
                               mimetype="application/json")
 
 
-AIR_STATE = {"stopped": "リチウム電池が入っている商品のため、今日は出荷しません。棚に置いておいてください（翌営業日に事務所で確認します）",
-             "skipped": "「分からない」で飛ばしました。今日は出荷しません。棚に置いておいてください（翌営業日に事務所で確認します）",
-             "failed": "送り状を出せませんでした。今日は出荷しません。棚に置いておいてください（翌営業日に事務所で確認します）",
+AIR_LI = ("リチウム電池が入っている（入っているかもしれない）荷物です。集荷のドライバーに「リチウム電池入り」と伝えて渡してください"
+          "（飛行機に載らず船・トラックで運ばれ、届くまで1〜7日ほど多くかかります）")
+AIR_STATE = {"lithium": "送り状と納品書をこのあと刷ります。" + AIR_LI,
+             "failed": "送り状を何度か試して出せませんでした。管理者に知らせています。この伝票はそのまま置いておいてください",
              "done": "送り状と納品書を刷りました。ほかの伝票と一緒に出荷してください"}
 
 
 def air_checks(s):
     """飛行機の区間で航空危険物の確認が要る伝票（倉庫のPCの air_flow.view）。県と商品だけで、氏名・住所は無い。
-    答えると、倉庫のPCが送り状 → 納品書の順に刷る（出す）か、翌営業日に回す（飛ばす）。"""
+    答えると、倉庫のPCがその伝票の送り状 → 納品書の順に刷る。どの答えでも出荷する（入っている・分からないは陸海上輸送）。"""
     items = s.get("air_checks") or []
     if not items:
         return
@@ -99,27 +100,29 @@ def air_checks(s):
     with st.container(border=True):
         st.markdown("#### ✈️ 飛行機で運ぶ区間の伝票")
         if asks:
-            st.error("中身にリチウム電池（充電式の電池・モバイルバッテリーなど）が入っていないか、商品を見て確かめてください。"
-                     "ボタンを押すまで、この伝票の送り状と納品書は刷りません。ほかの伝票はいつもどおり出荷してください。"
-                     "全部押すと、検品・梱包のあとで先へ進めます。")
+            st.error("中身にリチウム電池（充電式の電池・モバイルバッテリーなど）が入っているか、商品を見て確かめてください。"
+                     "どれを押しても出荷します（入っている・分からないときは、船・トラックで運ぶ扱いで出します）。"
+                     "押すと、その伝票の送り状と納品書を刷ります。全部押すと、検品・梱包のあとで先へ進めます。")
         for x in items:
             st.markdown("**{}**（{}）  \n{}".format(x.get("label", ""), x.get("pref", ""), x.get("goods", "")))
             if x.get("state") != "ask":
-                st.caption(AIR_STATE.get(x.get("state"), ""))
+                note = AIR_STATE.get(x.get("state"), "")
+                if x.get("state") == "done" and x.get("lithium"):
+                    note += "。" + AIR_LI
+                st.caption(note)
                 continue
             key = "air_{}_{}".format(s.get("run_id", ""), x.get("id"))
             if x.get("answered") or st.session_state.get(key):
                 st.info("受け付けました。倉庫のPCが処理しています…（1分ほどかかります）")
                 continue
-            c1, c2 = st.columns(2)
-            if c1.button("リチウム電池は入っていない → 出す", key=key + "_ok", type="primary", use_container_width=True):
-                send(day, "air", s.get("step", ""), {"order": x.get("id"), "answer": "ok"})
-                st.session_state[key] = True
-                st.rerun()
-            if c2.button("分からない → 飛ばす（今日は出さない）", key=key + "_skip", use_container_width=True):
-                send(day, "air", s.get("step", ""), {"order": x.get("id"), "answer": "skip"})
-                st.session_state[key] = True
-                st.rerun()
+            for col, (label, ans, kind) in zip(st.columns(3), (
+                    ("入っていない → 出す", "ok", "primary"),
+                    ("入っている → 船・トラックで出す", "li", "secondary"),
+                    ("分からない → 船・トラックで出す", "unknown", "secondary"))):
+                if col.button(label, key=key + "_" + ans, type=kind, use_container_width=True):
+                    send(day, "air", s.get("step", ""), {"order": x.get("id"), "answer": ans})
+                    st.session_state[key] = True
+                    st.rerun()
 
 
 day = _today().isoformat()
