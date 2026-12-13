@@ -83,6 +83,45 @@ def send(day_s, cmd, step, extra=None):
                               mimetype="application/json")
 
 
+AIR_STATE = {"stopped": "リチウム電池が入っている商品のため、今日は出荷しません。棚に置いておいてください（翌営業日に事務所で確認します）",
+             "skipped": "「分からない」で飛ばしました。今日は出荷しません。棚に置いておいてください（翌営業日に事務所で確認します）",
+             "failed": "送り状を出せませんでした。今日は出荷しません。棚に置いておいてください（翌営業日に事務所で確認します）",
+             "done": "送り状と納品書を刷りました。ほかの伝票と一緒に出荷してください"}
+
+
+def air_checks(s):
+    """飛行機の区間で航空危険物の確認が要る伝票（倉庫のPCの air_flow.view）。県と商品だけで、氏名・住所は無い。
+    答えると、倉庫のPCが送り状 → 納品書の順に刷る（出す）か、翌営業日に回す（飛ばす）。"""
+    items = s.get("air_checks") or []
+    if not items:
+        return
+    asks = [x for x in items if x.get("state") == "ask"]
+    with st.container(border=True):
+        st.markdown("#### ✈️ 飛行機で運ぶ区間の伝票")
+        if asks:
+            st.error("中身にリチウム電池（充電式の電池・モバイルバッテリーなど）が入っていないか、商品を見て確かめてください。"
+                     "ボタンを押すまで、この伝票の送り状と納品書は刷りません。ほかの伝票はいつもどおり出荷してください。"
+                     "全部押すと、検品・梱包のあとで先へ進めます。")
+        for x in items:
+            st.markdown("**{}**（{}）  \n{}".format(x.get("label", ""), x.get("pref", ""), x.get("goods", "")))
+            if x.get("state") != "ask":
+                st.caption(AIR_STATE.get(x.get("state"), ""))
+                continue
+            key = "air_{}_{}".format(s.get("run_id", ""), x.get("id"))
+            if x.get("answered") or st.session_state.get(key):
+                st.info("受け付けました。倉庫のPCが処理しています…（1分ほどかかります）")
+                continue
+            c1, c2 = st.columns(2)
+            if c1.button("リチウム電池は入っていない → 出す", key=key + "_ok", type="primary", use_container_width=True):
+                send(day, "air", s.get("step", ""), {"order": x.get("id"), "answer": "ok"})
+                st.session_state[key] = True
+                st.rerun()
+            if c2.button("分からない → 飛ばす（今日は出さない）", key=key + "_skip", use_container_width=True):
+                send(day, "air", s.get("step", ""), {"order": x.get("id"), "answer": "skip"})
+                st.session_state[key] = True
+                st.rerun()
+
+
 day = _today().isoformat()
 st_autorefresh(interval=8000, key="ws_refresh")
 s, err = read_state(day)
@@ -118,6 +157,7 @@ with box:
             st.caption("あなたの作業" if s.get("who") == "staff" else "ツールが作業中です（そのままお待ちください）")
         st.markdown("### " + s.get("title", ""))
         st.write(s.get("text", ""))
+        air_checks(s)
         if s.get("busy"):
             st.progress(float(s.get("percent") or 0))
         steps = s.get("steps") or []
