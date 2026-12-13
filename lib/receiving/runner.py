@@ -23,6 +23,7 @@ from lib.event import rms_api
 from lib.ne_api import client as ne_client, goods
 from lib.pricing import rakuten_price
 from lib.receiving import plan as rp
+from lib.step_guard import run_step
 
 STEP_NE_MAIN = "① NEロケーション・項目1"
 STEP_NE_PRICE = "② NE売価（価格再設定）"
@@ -122,8 +123,10 @@ def execute(tasks, on_step=None):
                                      if str(r["syohin_code"]).strip().lower() in miss_set]
 
     try:
-        _ne_batch(STEP_NE_MAIN, ne_main, results, failed, "ne_main", on_step)
-        _ne_batch(STEP_NE_PRICE, ne_price, results, failed, "ne_price", on_step)
+        run_step(STEP_NE_MAIN, "ne_main", ne_main, results, failed,
+                 lambda: _ne_batch(STEP_NE_MAIN, ne_main, results, failed, "ne_main", on_step))
+        run_step(STEP_NE_PRICE, "ne_price", ne_price, results, failed,
+                 lambda: _ne_batch(STEP_NE_PRICE, ne_price, results, failed, "ne_price", on_step))
     except ne_client.NEAuthError as e:
         # upload前のトークン読込段階で切れていた場合など（バッチ内でも捕捉するが保険）
         for key, rows in (("ne_main", ne_main), ("ne_price", ne_price)):
@@ -132,20 +135,28 @@ def execute(tasks, on_step=None):
                 results.append({"ステップ": "NE更新", "対象": f"{len(rows)}件",
                                 "状態": "失敗", "メッセージ": str(e)})
 
-    _rakuten_each(
-        STEP_RAKUTEN_DELIVERY, tasks.get("rakuten_delivery") or [],
-        results, failed, "rakuten_delivery", on_step,
-        fn=lambda d: rakuten_price.set_shipping_method_group(d["商品管理番号"], d["group_id"]),
-        describe=lambda d: f"{d['商品管理番号']}（{d['旧便種']}→{d['新便種']}）")
+    # 段ごとに run_step で包む。想定外の例外でも、その段だけ失敗にして次の段へ進み、
+    # 先に済んだ段の結果を消さない（lib/step_guard.py の実例を参照）。
+    rk_dv = tasks.get("rakuten_delivery") or []
+    run_step(STEP_RAKUTEN_DELIVERY, "rakuten_delivery", rk_dv, results, failed,
+             lambda: _rakuten_each(
+                 STEP_RAKUTEN_DELIVERY, rk_dv, results, failed, "rakuten_delivery", on_step,
+                 fn=lambda d: rakuten_price.set_shipping_method_group(d["商品管理番号"], d["group_id"]),
+                 describe=lambda d: f"{d['商品管理番号']}（{d['旧便種']}→{d['新便種']}）"))
 
-    _rakuten_each(
-        STEP_RAKUTEN_PRICE, tasks.get("rakuten_price") or [],
-        results, failed, "rakuten_price", on_step,
-        fn=lambda p: rakuten_price.set_price(p["商品管理番号"], p["sku_prices"]),
-        describe=lambda p: f"{p['商品管理番号']}（{'、'.join(p['対象コード'])}）")
+    rk_pr = tasks.get("rakuten_price") or []
+    run_step(STEP_RAKUTEN_PRICE, "rakuten_price", rk_pr, results, failed,
+             lambda: _rakuten_each(
+                 STEP_RAKUTEN_PRICE, rk_pr, results, failed, "rakuten_price", on_step,
+                 fn=lambda p: rakuten_price.set_price(p["商品管理番号"], p["sku_prices"]),
+                 describe=lambda p: f"{p['商品管理番号']}（{'、'.join(p['対象コード'])}）"))
 
-    _yahoo_prices(tasks.get("yahoo_price") or {}, results, failed, on_step)
-    _yahoo_delivery(tasks.get("yahoo_delivery") or {}, results, failed, on_step)
+    y_pr = tasks.get("yahoo_price") or {}
+    run_step(STEP_YAHOO_PRICE, "yahoo_price", y_pr, results, failed,
+             lambda: _yahoo_prices(y_pr, results, failed, on_step))
+    y_dv = tasks.get("yahoo_delivery") or {}
+    run_step(STEP_YAHOO_DELIVERY, "yahoo_delivery", y_dv if y_dv.get("rows") else {},
+             results, failed, lambda: _yahoo_delivery(y_dv, results, failed, on_step))
 
     return results, failed
 

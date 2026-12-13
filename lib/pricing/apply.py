@@ -29,6 +29,8 @@ tasks:
 from lib.event import rms_api
 from lib.ne_api import client as ne_client, goods
 
+from lib.step_guard import run_step
+
 from . import calc, export as ex, rakuten_price
 
 STEP_NE = "① NE 売価・原価"
@@ -145,10 +147,17 @@ def execute(tasks, on_step=None):
                                       "（大文字小文字の違いも確認）。"})
                 failed["ne_price"] = [r for r in orig
                                       if str(r["syohin_code"]).strip().lower() in miss]
-        _ne_batch(ne_rows, results, failed, on_step)
+        run_step(STEP_NE, "ne_price", ne_rows, results, failed,
+                 lambda: _ne_batch(ne_rows, results, failed, on_step))
 
-    _rakuten_prices(tasks.get("rakuten_price") or [], results, failed, on_step)
-    _yahoo_prices(tasks.get("yahoo_price") or {}, results, failed, on_step)
+    # 段ごとに run_step で包む。想定外の例外でも、その段だけ失敗にして次の段へ進み、
+    # 先に済んだ段の結果を消さない（lib/step_guard.py の実例を参照）。
+    rk = tasks.get("rakuten_price") or []
+    run_step(STEP_RAKUTEN, "rakuten_price", rk, results, failed,
+             lambda: _rakuten_prices(rk, results, failed, on_step))
+    yh = tasks.get("yahoo_price") or {}
+    run_step(STEP_YAHOO, "yahoo_price", yh, results, failed,
+             lambda: _yahoo_prices(yh, results, failed, on_step))
     return results, failed
 
 
