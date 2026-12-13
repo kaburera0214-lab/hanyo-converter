@@ -7,6 +7,8 @@
 口座変更の可能性として注意喚起。確認のうえ「読取済」でNotionに保存する。
 """
 import streamlit as st
+import lib_freshness  # noqa: E402  lib/ が古いまま残っていたら読み直す（説明は lib_freshness.py）
+lib_freshness.refresh()
 import pandas as pd
 
 st.set_page_config(page_title="請求書取込", layout="wide")

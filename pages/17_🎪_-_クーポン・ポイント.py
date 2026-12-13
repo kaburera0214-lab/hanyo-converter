@@ -10,6 +10,8 @@ APIが使えない場合は手動設定手順書(Markdown)を出力するフォ�
 import datetime
 
 import streamlit as st
+import lib_freshness  # noqa: E402  lib/ が古いまま残っていたら読み直す（説明は lib_freshness.py）
+lib_freshness.refresh()
 
 st.set_page_config(page_title="クーポン・ポイント", layout="wide")
 

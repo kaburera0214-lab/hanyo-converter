@@ -11,6 +11,8 @@
 """
 import datetime
 import streamlit as st
+import lib_freshness  # noqa: E402  lib/ が古いまま残っていたら読み直す（説明は lib_freshness.py）
+lib_freshness.refresh()
 import pandas as pd
 
 st.set_page_config(page_title="保管カウント入力", layout="wide")

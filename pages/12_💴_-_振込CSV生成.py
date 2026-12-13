@@ -7,6 +7,8 @@
 口座未登録・除外フラグの取引先は対象外。生成内容は振込履歴に保存。
 """
 import streamlit as st
+import lib_freshness  # noqa: E402  lib/ が古いまま残っていたら読み直す（説明は lib_freshness.py）
+lib_freshness.refresh()
 import pandas as pd
 
 st.set_page_config(page_title="振込CSV生成", layout="wide")

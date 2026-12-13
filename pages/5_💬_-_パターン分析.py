@@ -1,5 +1,7 @@
 # -*- coding: utf-8 -*-
 import streamlit as st
+import lib_freshness  # noqa: E402  lib/ が古いまま残っていたら読み直す（説明は lib_freshness.py）
+lib_freshness.refresh()
 from notion_client import Client
 from datetime import datetime, timedelta
 from lib.qa import ai as qa_ai

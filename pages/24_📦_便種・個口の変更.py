@@ -21,6 +21,8 @@ import uuid
 
 import requests
 import streamlit as st
+import lib_freshness  # noqa: E402  lib/ が古いまま残っていたら読み直す（説明は lib_freshness.py）
+lib_freshness.refresh()
 
 st.set_page_config(page_title="便種・個口の変更", page_icon="📦", layout="centered")
 
