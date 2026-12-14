@@ -148,3 +148,10 @@ def test_month_reset_keeps_prev_days():
                      "daily_checked": ["2026-11-29"]},
                     {"calls": 1, "bytes": 0, "by": {"y": 1}}, datetime.datetime(2026, 12, 1, 0, 1))
     assert d["prev_days"]["2026-11-30"]["x"] == 5 and d["daily_checked"] == ["2026-11-29"]
+
+
+def test_change_worker_kinds_are_counted_every_day():
+    """便種・個口の変更（csvsrc・history）は平日も動く。土日祝だけの「土日祝出荷」に数えると平日が想定0で超過に見える（2026-12-14）。"""
+    for kind in ("csvsrc", "history", "holds"):
+        name = "土日祝出荷:" + kind
+        assert bp.tool_of(name) == name and bp.ROUTINE[name]["days"] == "every"
