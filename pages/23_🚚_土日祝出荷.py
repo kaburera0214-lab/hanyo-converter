@@ -12,6 +12,7 @@ NEから保存したファイルを受け取って、倉庫のPCへ渡すだけ�
 - NEで保存したファイルは、倉庫PCのChromeの保存先（パソコン版ドライブで同期する「土日祝出荷_NEの保存先」）
   から倉庫のPCが自動で拾う。このページにファイルを入れる必要は無い（2026-11-18 ユーザー指示：ドラッグさせない）
 - 手順と文言の正本は weekend-shipping の src/flow.py（このページに手順を書かない）
+- ヤマトの集荷依頼（土日祝）の時間帯・ご要望の決まりは weekend-shipping の src/pickup.py（ページは plan を見せるだけ）
 """
 import datetime
 import json
@@ -125,9 +126,71 @@ def air_checks(s):
                     st.rerun()
 
 
+def pickup_panel(s):
+    """ヤマトの集荷依頼（倉庫のPCの pickup.view）。件数・人数・目安を見て、終わる時刻を選ぶ。名前は出さない。
+    時間帯とご要望の一文は倉庫のPCが決めて plan で渡す（このページに決まりを書かない）。"""
+    pk = s.get("pickup")
+    if not pk:
+        return
+    with st.container(border=True):
+        st.markdown("#### 🚚 ヤマトの集荷を頼む")
+        t, c = pk.get("total") or {}, pk.get("counts") or {}
+        if pk.get("state") != "ask":
+            st.info(pk.get("state_text", ""))
+            if pk.get("chosen"):
+                st.write("終わる時刻：{}　時間帯：{}  \nご要望：{}  \n宅急便{}個・ネコポス{}個".format(
+                    pk.get("chosen"), pk.get("slot_label", ""), pk.get("comment", ""),
+                    t.get("宅配便", 0), t.get("メール便", 0)))
+            return
+        key = "pickup_{}".format(s.get("run_id", ""))
+        if st.session_state.get(key):
+            st.info("受け付けました。倉庫のPCがヤマトに頼んでいます…（1分ほどかかります）")
+            return
+        st.warning("{}までに、今日の作業が終わりそうな時刻を選んで「頼む」を押してください。"
+                   "選ばないときは「おすすめ」の時刻でヤマトに頼みます。".format(str(pk.get("deadline") or "9:55").lstrip("0")))
+        cols = st.columns(3)
+        pup, te = c.get("パピー") or {}, c.get("Team EC") or {}
+        people = pk.get("people") or ""
+        for col, label, value, sub in (
+                (cols[0], "宅配便", "{}件".format(t.get("宅配便", 0)),
+                 "パピー{}・Team EC{}".format(pup.get("宅配便", 0), te.get("宅配便", 0))),
+                (cols[1], "メール便", "{}件".format(t.get("メール便", 0)),
+                 "パピー{}・Team EC{}".format(pup.get("メール便", 0), te.get("メール便", 0))),
+                (cols[2], "今日の人数", people.split("（")[0],
+                 ("（" + people.split("（", 1)[1]) if "（" in people else "シフトから")):
+            col.metric(label, value)
+            col.caption(sub)
+        st.write("目安：**{}ごろ**に終わる見込みです（シフトの人数から計算）。".format(pk.get("estimate", "")))
+        for n in pk.get("notes") or []:
+            st.caption("・" + n)
+        if pk.get("reject"):
+            st.error(pk["reject"])
+        choices, rec = pk.get("choices") or [], pk.get("recommend")
+        chosen = st.radio("今日の作業はいつ終わりそうですか？", choices, horizontal=True,
+                          index=choices.index(rec) if rec in choices else 0, key=key + "_time",
+                          format_func=lambda x: x + ("（おすすめ）" if x == rec else ""))
+        extra = st.text_area("ヤマトに伝えたいこと（なければ空欄のまま）", key=key + "_extra",
+                             placeholder="荷物が大きいので台車をお願いします", height=70)
+        plan = (pk.get("plan") or {}).get(chosen) or {}
+        text = plan.get("comment", "") + ((" " + " ".join(extra.split())) if extra.strip() else "")
+        st.markdown("**ヤマトに頼む内容**  \n時間帯：{}  \nご要望：{}  \n宅急便{}個・ネコポス{}個".format(
+            plan.get("slot_label", ""), text, t.get("宅配便", 0), t.get("メール便", 0)))
+        too_long = len(text.encode("cp932", errors="replace")) > int(pk.get("comment_max_bytes") or 200)
+        if too_long:
+            st.error("ヤマトに伝えたいことが長すぎます（全角100文字まで）。短くしてください。")
+        if st.button("この内容でヤマトに頼む", type="primary", use_container_width=True, key=key + "_go",
+                     disabled=too_long):
+            send(day, "pickup", s.get("step", ""), {"time": chosen, "comment": extra})
+            st.session_state[key] = True
+            st.rerun()
+
+
 day = _today().isoformat()
-st_autorefresh(interval=8000, key="ws_refresh")
 s, err = read_state(day)
+# ヤマトの集荷の時刻を選んでいる間は、読み直しを60秒おきにする（書いている途中のコメントが消えないように）
+_picking = bool(s and (s.get("pickup") or {}).get("state") == "ask"
+                and not st.session_state.get("pickup_{}".format(s.get("run_id", ""))))
+st_autorefresh(interval=60000 if _picking else 8000, key="ws_refresh")
 
 st.title("🚚 土日祝出荷")
 if err:
@@ -160,6 +223,7 @@ with box:
             st.caption("あなたの作業" if s.get("who") == "staff" else "ツールが作業中です（そのままお待ちください）")
         st.markdown("### " + s.get("title", ""))
         st.write(s.get("text", ""))
+        pickup_panel(s)
         air_checks(s)
         if s.get("busy"):
             st.progress(float(s.get("percent") or 0))
