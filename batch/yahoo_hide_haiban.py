@@ -124,8 +124,21 @@ def main():
     ap.add_argument("--live", action="store_true")
     ap.add_argument("--fix-category", action="store_true",
                     help="直近のアップロードでカテゴリ未設定（U-001-0291）で弾かれた商品のカテゴリを推定する。--live と一緒なら送る")
+    ap.add_argument("--probe", help="商品コード（カンマ区切り）の前後8件のカテゴリを読む")
     ap.add_argument("--check", action="store_true", help="直近のアップロードの行ごとのエラーを件数で出す（商品コードは出さない）")
     a = ap.parse_args()
+    if a.probe:
+        # 近い連番の店内商品が実際に使っているプロダクトカテゴリ（Yahoo に存在すると分かっている番号）を読む
+        from lib.yahoo_api import category_repair
+        for base in a.probe.split(","):
+            pre, num = base[:-4], int(base[-4:])
+            for n in range(num - 8, num + 9):
+                try:
+                    it = category_repair.get_item(f"{pre}{n:04d}")
+                    print(f"{TAG} {pre}{n:04d} カテゴリ {it.get('product_category')} {str(it.get('name'))[:24]}", flush=True)
+                except Exception as e:  # noqa: BLE001
+                    pass
+        return
     if a.fix_category:
         return fix_category(a.live)
     if a.check:
