@@ -79,7 +79,17 @@ def targets(yrows, ne, sets):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--live", action="store_true")
+    ap.add_argument("--check", action="store_true", help="直近のアップロードの行ごとのエラーを件数で出す（商品コードは出さない）")
     a = ap.parse_args()
+    if a.check:
+        from collections import Counter
+        from lib.yahoo_api import upload_check
+        for c in upload_check.recent_item_checks(3):
+            errs = upload_check.check_errors(c["check_id"]) if c["error_num"] else []
+            print(f"{TAG} チェック {c['update_time']} 状態{c['status']} エラー{c['error_num']}件", flush=True)
+            for (code, field, msg), n in Counter((e["code"], e["field"], e["message"]) for e in errs).most_common():
+                print(f"{TAG}   {n}件 {code} {field} {msg[:150]}", flush=True)
+        return
     yrows, yname = _latest("yahoo_leadtime_")
     mrows, mname = _latest("master_auto_")
     srows, sname = _latest("setgoods_auto_")
