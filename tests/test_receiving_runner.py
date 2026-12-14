@@ -70,3 +70,15 @@ def test_yahoo_error_remains_retryable(monkeypatch):
     assert results[0]["状態"] == "失敗"
     assert "HTTP 503" in results[0]["メッセージ"]
     assert failed == tasks
+
+
+def test_マスタがNE由来なら存在確認を省く(monkeypatch):
+    """codes_from_ne=True のときは find_existing を呼ばない（NE APIの回数を減らす。2026-12-14）。"""
+    from lib.receiving import runner
+    monkeypatch.setattr(runner.goods, "find_existing",
+                        lambda codes: (_ for _ in ()).throw(AssertionError("呼んではいけない")))
+    monkeypatch.setattr(runner.goods, "upload_goods", lambda rows: "q1")
+    monkeypatch.setattr(runner.goods, "wait_que", lambda que_id, **kw: (True, "完了"))
+    results, failed = runner.execute({"ne_main": [{"syohin_code": "artc0001", "location": "A", "org1": "x"}],
+                                      "codes_from_ne": True})
+    assert not failed and any(r["状態"] == "成功" for r in results)

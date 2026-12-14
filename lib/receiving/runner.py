@@ -14,6 +14,7 @@ tasks（page 21 が組み立てる）:
   rakuten_price:    [{商品管理番号, sku_prices, 対象コード}]    … 価格PATCH
   yahoo_delivery:   {"rows": [{code, 便種}], "group_no": {便種: No},
                      "group_bins": {No: 便種}}                … 配送グループ（項目指定アップロード）
+  codes_from_ne:    True なら商品コードの存在確認を省く（マスタがNE APIから取ったもののとき）
 
 返り値: (results, failed)
   results: [{ステップ, 対象, 状態(成功/失敗/スキップ), メッセージ}]
@@ -98,7 +99,10 @@ def execute(tasks, on_step=None):
 
     # 事前確認: NEに存在する商品か（一致しないと新規登録扱いになり「売価は必須」等でNGになる）。
     # 存在する行はNEの正確な商品コードへ置換し、見つからない商品は明確な失敗として記録する。
-    if ne_main:
+    # 商品マスタがNE APIから取ったもの（master_auto_…）なら、商品コードはNEの表記そのままなので
+    # 確かめない（codes_from_ne=True）。表記ずれが起きたのは手でアップしたマスタのとき（2026-07-24）。
+    # 入荷登録は1商品ずつ実行されることが多く、この確認だけで月に約80回使っていた（2026-12-14）。
+    if ne_main and not tasks.get("codes_from_ne"):
         if on_step:
             on_step("NEで商品コードを確認中…")
         try:

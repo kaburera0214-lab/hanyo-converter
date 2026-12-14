@@ -94,10 +94,17 @@ def call_estimate(n_rows):
     return math.ceil(n_rows / SEARCH_CHUNK) + 1 + polls
 
 
-def wait_que(que_id, timeout=120, interval=5):
+FIRST_WAIT = 3   # upload 直後は NE がまだ処理していないことが多い。最初の確認の前に待つ秒数
+
+
+def wait_que(que_id, timeout=120, interval=5, first_wait=FIRST_WAIT):
     """キュー完了までポーリングする。返り値: (成功:bool, メッセージ:str)。
     que_status_id: 0=待機 / 1=処理中 / 2=完了 / -1=失敗（理由は que_message）
-    ※ポーリングもAPI呼び出し（課金対象）のため間隔はやや広め。"""
+    ※ポーリングもAPI呼び出し（課金対象）のため間隔はやや広め。
+    upload の直後にすぐ聞くと「処理中」で1回むだになるので、first_wait 秒待ってから聞く
+    （2026-12-14。入荷登録は1回あたり 確認1＋upload1＋待ち平均1.4回 だった）。"""
+    if first_wait:
+        time.sleep(first_wait)
     deadline = time.time() + timeout
     last = None
     while time.time() < deadline:

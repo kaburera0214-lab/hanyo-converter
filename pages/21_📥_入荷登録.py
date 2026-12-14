@@ -1170,6 +1170,8 @@ if plan_rows and not _plan_stale:
                     "group_bins": _settings.get(mall_routes.YAHOO_GROUP_BINS_KEY) or {},
                     "folder": product_folder,   # 反映確認待ちの控えを積む先
                 } if dv_rows else {},
+                # マスタがNE APIから取ったもの（master_auto_…）なら商品コードはNEの表記どおり＝存在確認を省く
+                "codes_from_ne": str(master_meta or "").startswith("master_auto_"),
             }
             total_units = ((1 if tasks["ne_main"] else 0) + (1 if tasks["ne_price"] else 0)
                            + len(tasks["rakuten_delivery"]) + len(tasks["rakuten_price"])
