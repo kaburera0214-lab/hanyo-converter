@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       live:
-        description: "true で本番（display=0 を送る）／check で直近のアップロードのエラーを見る／category・category-live でカテゴリ未設定の商品を推定・送る"
+        description: "true で本番（display=0 を送る）／check で直近のアップロードのエラーを見る／leadtime・leadtime-live でNE区分と食い違う発送日を直す／category・category-live でカテゴリ未設定の商品を推定・送る"
         required: false
         default: "false"
 
@@ -33,4 +33,4 @@ jobs:
           YAHOO_CLIENT_SECRET: ${{ secrets.YAHOO_CLIENT_SECRET }}
           YAHOO_SELLER_ID: ${{ secrets.YAHOO_SELLER_ID }}
         run: |
-          if [ "${{ github.event.inputs.live }}" = "probe" ]; then python batch/yahoo_hide_haiban.py --probe artc4162,artc3708; elif [ "${{ github.event.inputs.live }}" = "category" ]; then python batch/yahoo_hide_haiban.py --fix-category; elif [ "${{ github.event.inputs.live }}" = "category-live" ]; then python batch/yahoo_hide_haiban.py --fix-category --live; elif [ "${{ github.event.inputs.live }}" = "check" ]; then python batch/yahoo_hide_haiban.py --check; elif [ "${{ github.event.inputs.live }}" = "true" ]; then python batch/yahoo_hide_haiban.py --live; else python batch/yahoo_hide_haiban.py; fi
+          if [ "${{ github.event.inputs.live }}" = "leadtime" ]; then python batch/yahoo_hide_haiban.py --fix-leadtime; elif [ "${{ github.event.inputs.live }}" = "leadtime-live" ]; then python batch/yahoo_hide_haiban.py --fix-leadtime --live; elif [ "${{ github.event.inputs.live }}" = "probe" ]; then python batch/yahoo_hide_haiban.py --probe artc4162,artc3708; elif [ "${{ github.event.inputs.live }}" = "category" ]; then python batch/yahoo_hide_haiban.py --fix-category; elif [ "${{ github.event.inputs.live }}" = "category-live" ]; then python batch/yahoo_hide_haiban.py --fix-category --live; elif [ "${{ github.event.inputs.live }}" = "check" ]; then python batch/yahoo_hide_haiban.py --check; elif [ "${{ github.event.inputs.live }}" = "true" ]; then python batch/yahoo_hide_haiban.py --live; else python batch/yahoo_hide_haiban.py; fi

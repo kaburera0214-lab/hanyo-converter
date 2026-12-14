@@ -82,6 +82,92 @@ def targets(yrows, ne, sets):
     return out, unknown
 
 
+# 発送日情報管理番号（ストアクリエイターPro > カート設定 > お届け情報設定。2026-12-14 に画面で確認）
+LT_INSTOCK = {"1", "4", "1000", "2000"}   # 当日〜2日以内＝在庫商品の発送日
+LT_STOCK, LT_ORDER, LT_DIRECT = "4", "17", "8"   # 翌日発送／12〜14日（メーカー在庫）／5〜7日（直送）
+
+
+def ne_class(rows):
+    """rakuten-nouki-guard の rules.ne_class と同じ決まり"""
+    if not rows or any(x is None for x in rows):
+        return None
+    ks = [(x.get("商品区分", ""), x.get("取扱区分", "")) for x in rows]
+    if any(m == "ﾒｰｶｰ取扱中止" for _, m in ks):
+        return "廃盤"
+    if any(g == "受注発注" for g, _ in ks):
+        return "受発注"
+    if any(m == "取扱中止" for _, m in ks):
+        return "欠品"
+    if all(g == "通常" and m == "取扱中" for g, m in ks):
+        return "在庫"
+    return None
+
+
+def leadtime_plan(yrows, ne, sets):
+    """NE区分と食い違う公開中商品の発送日（2026-12-14 楽天と同じ決まり：受発注→取寄せ・在庫品と廃盤在庫あり→在庫の発送日・空欄→入れる）。
+    受発注は 17（12〜14日）、fuji で始まる仕入先は直送なので 8（5〜7日）。ポポンデッタ（p003）と欠品は触らない"""
+    out = []
+    for r in yrows:
+        if r.get("display") != "1":
+            continue
+        codes = sub_codes(r.get("sub-code", "")) or [r["code"].lower()]
+        rows = []
+        for c in codes:
+            rows += [ne[c]] if c in ne else [ne.get(x) for x in sets.get(c, [None])]
+        cls = ne_class(rows)
+        if cls in (None, "欠品"):
+            continue
+        sup = (rows[0].get("仕入先コード") or "").lower()
+        if sup in NO_TOUCH:
+            continue
+        cur = r.get("lead-time-instock", "")
+        if cls in ("在庫", "廃盤"):
+            if cur not in LT_INSTOCK:
+                out.append((r["code"], cls, cur, LT_STOCK))
+        elif cur in LT_INSTOCK or cur == "":
+            out.append((r["code"], cls, cur, LT_DIRECT if sup.startswith("fuji") else LT_ORDER))
+    return out
+
+
+def fix_leadtime(live):
+    yrows, yname = _latest("yahoo_leadtime_")
+    mrows, _ = _latest("master_auto_")
+    srows, _ = _latest("setgoods_auto_")
+    ne = {r["商品コード"].lower(): r for r in mrows}
+    sets = {}
+    for r in srows:
+        sets.setdefault(r["セット商品コード"].lower(), []).append(r["構成商品コード"].lower())
+    plan = leadtime_plan(yrows, ne, sets)
+    from collections import Counter
+    print(f"{TAG} 入力 {yname} → 発送日を直す {len(plan)}商品", flush=True)
+    for (cls, cur, new), n in Counter((c, cur or "空欄", new) for _, c, cur, new in plan).most_common():
+        print(f"{TAG}   NE {cls}・今 {cur} → {new}：{n}商品", flush=True)
+    if not live or not plan:
+        print(f"{TAG} ドライラン。何も送っていません", flush=True)
+        return
+    buf = io.StringIO()
+    w = csv.writer(buf, lineterminator="\n")
+    w.writerow(["code", "ne_class", "lead-time-instock_before", "lead-time-instock_after"])
+    w.writerows(plan)
+    name = drive_master.upload_versioned(buf.getvalue().encode("utf-8"), "yahoo_fix_leadtime", master_store.folder_id())
+    print(f"{TAG} 変える前と後を {name} に保存", flush=True)
+    body = "code,lead-time-instock\r\n" + "".join(f"{c},{new}\r\n" for c, _, _, new in plan)
+    for t in range(BUSY_TRIES):
+        try:
+            ok, errors = item_upload.upload_field_specified(body.encode("cp932", errors="replace"), "fix_leadtime.csv")
+            break
+        except Exception as e:  # noqa: BLE001
+            if "アップロード中" not in str(e) or t == BUSY_TRIES - 1:
+                raise
+            print(f"{TAG} 処理中のため{BUSY_WAIT}秒待つ（{t + 1}回目）", flush=True)
+            time.sleep(BUSY_WAIT)
+    print(f"{TAG} アップロード {len(plan)}商品 {'受付' if ok else '要確認 ' + '／'.join(str(e)[:120] for e in errors[:3])}", flush=True)
+    pub_ok, busy, errs = yitems.reserve_publish_retry()
+    print(f"{TAG} 反映の予約: {'受付' if pub_ok else '要確認'}", flush=True)
+    if not ok or not pub_ok:
+        raise SystemExit("送れませんでした")
+
+
 def fix_category(live):
     """カテゴリ未設定で弾かれた商品に、推定したプロダクトカテゴリと display=0 を一緒に送る（2026-12-14 ユーザー「カテゴリを埋めて隠す」）。
     推定は category_repair（連番の近い店内商品 → 同一JAN → 商品名の類似）。推定の一覧は Drive に残し、ログには商品コードを出さない。"""
@@ -126,6 +212,7 @@ def main():
     ap.add_argument("--live", action="store_true")
     ap.add_argument("--fix-category", action="store_true",
                     help="直近のアップロードでカテゴリ未設定（U-001-0291）で弾かれた商品のカテゴリを推定する。--live と一緒なら送る")
+    ap.add_argument("--fix-leadtime", action="store_true", help="NE区分と食い違う発送日を直す。--live と一緒なら送る")
     ap.add_argument("--probe", help="商品コード（カンマ区切り）の前後8件のカテゴリを読む")
     ap.add_argument("--check", action="store_true", help="直近のアップロードの行ごとのエラーを件数で出す（商品コードは出さない）")
     a = ap.parse_args()
@@ -143,6 +230,8 @@ def main():
         return
     if a.fix_category:
         return fix_category(a.live)
+    if a.fix_leadtime:
+        return fix_leadtime(a.live)
     if a.check:
         from collections import Counter
         from lib.yahoo_api import upload_check
