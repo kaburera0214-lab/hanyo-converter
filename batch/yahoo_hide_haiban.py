@@ -39,6 +39,10 @@ TAG = "[yahoo_hide_haiban]"
 NO_TOUCH = {"p003"}
 CHUNK = 5000          # 1回で送る（続けて送ると「アップロード中のため更新できません」で弾かれる）
 BUSY_WAIT, BUSY_TRIES = 60, 15
+# 推定を人の目で直したもの（2026-12-14 推定一覧 yahoo_hide_category_plan_20261214_001 を見て）
+#   ふうせんヘリコプター（理科の工作キット）が同一JANの他店の登録から「三線弦」になった → その他おもちゃ
+#   洗えるビーンズコレクション（キャラクターのぬいぐるみ）の2つが「その他おもちゃ」になった → シリーズの他と同じぬいぐるみ
+CATEGORY_OVERRIDES = {"artc4162": 2159, "shad8109": 2134, "shad8112": 2134}
 
 
 def _latest(prefix):
@@ -89,6 +93,9 @@ def fix_category(live):
         print(f"{TAG} カテゴリ未設定で弾かれた商品はありません", flush=True)
         return
     plans, failures = category_repair.plan_categories(codes)
+    for code, cat in CATEGORY_OVERRIDES.items():
+        if code in plans:
+            plans[code] = {**plans[code], "category_id": cat, "category_name": "", "source": "人の目で修正", "score": None}
     buf = io.StringIO()
     w = csv.writer(buf, lineterminator="\n")
     w.writerow(["code", "name", "product-category", "category_name", "source", "score", "reason"])
