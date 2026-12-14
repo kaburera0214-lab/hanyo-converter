@@ -1,0 +1,32 @@
+name: yahoo-leadtime-dump-daily
+
+on:
+  schedule:
+    - cron: "30 22 * * *"   # 毎日22:30 UTC = 翌07:30 JST（ローカルの照合 8:40 に間に合わせる）
+  workflow_dispatch: {}
+
+concurrency:
+  group: yahoo-leadtime-dump
+  cancel-in-progress: false
+
+jobs:
+  dump:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install pandas requests google-api-python-client google-auth
+      # Yahoo の全商品の発送日情報を Drive に置く（読み取りだけ。商品の中身はログに出さない）。
+      # 失敗＝今日の Yahoo の照合ができない → ローカルの照合が古いデータを検知して稼働監視が赤になる
+      - name: Dump Yahoo lead-time settings to Drive
+        env:
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          YAHOO_CLIENT_ID: ${{ secrets.YAHOO_CLIENT_ID }}
+          YAHOO_CLIENT_SECRET: ${{ secrets.YAHOO_CLIENT_SECRET }}
+          YAHOO_SELLER_ID: ${{ secrets.YAHOO_SELLER_ID }}
+        run: python batch/yahoo_leadtime_dump.py
