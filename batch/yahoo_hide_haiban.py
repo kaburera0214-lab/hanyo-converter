@@ -22,6 +22,7 @@ import csv
 import io
 import os
 import sys
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -36,7 +37,8 @@ from lib.yahoo_api import items as yitems          # noqa: E402
 
 TAG = "[yahoo_hide_haiban]"
 NO_TOUCH = {"p003"}
-CHUNK = 500
+CHUNK = 5000          # 1回で送る（続けて送ると「アップロード中のため更新できません」で弾かれる）
+BUSY_WAIT, BUSY_TRIES = 60, 15
 
 
 def _latest(prefix):
@@ -102,7 +104,15 @@ def main():
     for i in range(0, len(codes), CHUNK):
         chunk = codes[i:i + CHUNK]
         body = "code,display\r\n" + "".join(f"{c},0\r\n" for c in chunk)
-        ok, errors = item_upload.upload_field_specified(body.encode("cp932", errors="replace"), "hide_haiban.csv")
+        for t in range(BUSY_TRIES):       # 前のアップロード・反映の処理中は待つ（相手側の都合なので回数に余裕を持たせる）
+            try:
+                ok, errors = item_upload.upload_field_specified(body.encode("cp932", errors="replace"), "hide_haiban.csv")
+                break
+            except Exception as e:  # noqa: BLE001
+                if "アップロード中" not in str(e) or t == BUSY_TRIES - 1:
+                    raise
+                print(f"{TAG} 処理中のため{BUSY_WAIT}秒待つ（{t + 1}回目）", flush=True)
+                time.sleep(BUSY_WAIT)
         print(f"{TAG} アップロード {i + len(chunk)}/{len(codes)} {'受付' if ok else '要確認'}"
               f"{'' if ok else ' ' + '／'.join(str(e)[:120] for e in errors[:3])}", flush=True)
         ng += 0 if ok else 1
