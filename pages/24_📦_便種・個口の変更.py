@@ -132,7 +132,7 @@ if err:
     st.error(err)
 # 倉庫のPCの担当が止まったとき（2026-11-24 ユーザー決定）。担当は1分後に自動で起き直す（1日10回まで）。
 # 起き直した担当は止まっていた間の依頼を拾わないので、ここで「もう一度押して」と出す。
-# 起き直せないとき（上限・PCが落ちている）は、ここから管理者のChatworkへ直接知らせる（稼働監視の赤には頼らない）
+# 起き直せないとき（上限・PCが落ちている）は、ここから倉庫とのグループへ【自動通知】で管理者に知らせる（稼働監視の赤には頼らない）
 now_h = datetime.datetime.now(JST).hour
 stale = bool(s) and time.time() - float(s.get("published_ts") or 0) > 300
 gave_up = bool(s) and bool(s.get("gave_up"))
@@ -147,8 +147,9 @@ def _tell_admin(why):
     if st.session_state.get(key):
         return True
     from lib.notify import chatwork
-    ok = chatwork.create_task("[便種・個口の変更] 伝票{}の依頼が進みません：{}".format(req["order_id"], why),
-                              limit_days=1, audience=chatwork.ADMIN)
+    # 管理者が見ている倉庫とのグループへ【自動通知】（2026-12-14〜。マイチャットは見ていない）
+    ok = chatwork.alert_room("[info][title]便種・個口の変更：伝票{}の依頼が進みません[/title]{}[/info]".format(
+        req["order_id"], why))
     st.session_state[key] = ok
     return ok
 

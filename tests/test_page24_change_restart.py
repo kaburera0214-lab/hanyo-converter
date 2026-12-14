@@ -49,7 +49,7 @@ def setup(monkeypatch):
                         types.SimpleNamespace(st_autorefresh=lambda **k: None))
     monkeypatch.setattr(auth, "require_role", lambda *a, **k: None)
     monkeypatch.setattr(requests, "post", lambda *a, **k: Res())
-    monkeypatch.setattr(chatwork, "create_task", lambda body, **k: box["told"].append(body) or True)
+    monkeypatch.setattr(chatwork, "alert_room", lambda body, **k: box["told"].append(body) or True)
     at = _app_test().from_file(PAGE, default_timeout=30)
     at.secrets["SHARED_SECRETS_URL"] = "https://example.invalid"
     at.secrets["SHARED_SECRETS_ANON_KEY"] = "a"
