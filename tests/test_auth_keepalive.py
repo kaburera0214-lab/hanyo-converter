@@ -434,3 +434,23 @@ def test_延ばせない接続先の結果に認可日時と期限が載る(_no_
     status = ak.deadline_status([r])
     assert status["connections"]["test"]["authorized_at"] == "2026-10-07T05:43:05+00:00"
     assert status["connections"]["test"]["fail_days"] == 3
+
+
+def test_NEの延命は最近更新されていれば呼ばない():
+    """ほかの処理が24時間以内にトークンを更新していれば延命の呼び出しは省く。古い・不明なら必ず呼ぶ（2026-12-14）。"""
+    from lib.ne_api import client
+    now = 1_000_000_000
+    assert client.keepalive_needed(now - 3600 * 2, now) is False      # 2時間前に更新
+    assert client.keepalive_needed(now - 3600 * 23, now) is False
+    assert client.keepalive_needed(now - 3600 * 25, now) is True      # 25時間前＝呼ぶ
+    assert client.keepalive_needed(None, now) is True                 # 分からない＝呼ぶ
+
+
+def test_NEの延命を省いたときもokで理由を残す(monkeypatch):
+    from lib.ne_api import client
+    import time as _t
+    monkeypatch.setattr(client, "_load_tokens", lambda *a, **k: {"access_token": "a", "refresh_token": "r",
+                                                                 "saved_at_ts": int(_t.time()) - 3600})
+    monkeypatch.setattr(client, "keep_alive", lambda: (_ for _ in ()).throw(AssertionError("呼んではいけない")))
+    info = client.keep_alive_if_needed()
+    assert info["ok"] and info["skipped_call"] and "省きました" in info["note"]

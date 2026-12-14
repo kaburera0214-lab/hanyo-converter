@@ -255,6 +255,35 @@ def _tokens_changed_on_drive(used):
     return bool(fresh) and fresh.get("access_token") != used.get("access_token")
 
 
+KEEPALIVE_FRESH_HOURS = 24   # これより最近にトークンが更新されていれば、延命のためだけには呼ばない
+
+
+def keepalive_needed(saved_at_ts, now_ts=None, fresh_hours=KEEPALIVE_FRESH_HOURS):
+    """延命のためにAPIを呼ぶ必要があるか（純関数・テスト対象）。
+    トークンは期限の切れたAPI呼び出しのたびに更新され、saved_at_ts はその時刻。毎日の取得（受注明細・入出庫）や
+    保留の確かめが呼んでいれば、延命の1回は要らない（NE APIは回数課金・無料枠は全ツールで月1000回。2026-12-14）。
+    更新時刻が分からない・fresh_hours より古いときは呼ぶ（ほかの処理が止まっても延命は止まらない）。"""
+    if not saved_at_ts:
+        return True
+    rest = remaining_hours(saved_at_ts, now_ts)
+    if rest is None:
+        return True
+    return rest < REFRESH_TOKEN_HOURS - fresh_hours
+
+
+def keep_alive_if_needed():
+    """ほかの処理が最近トークンを更新していれば呼ばずに返す。そうでなければ keep_alive()。"""
+    tokens = _load_tokens() or {}
+    if not tokens:
+        raise NEAuthError("ネクストエンジンAPIが未認可です。🔐「NE API接続」から認可してください。")
+    if not keepalive_needed(tokens.get("saved_at_ts")):
+        return {"ok": True, "rotated": False, "skipped_call": True,
+                "saved_at": tokens.get("saved_at", ""),
+                "note": "{}時間以内にほかの処理でトークンが更新されていたので、延命の呼び出しは省きました"
+                        .format(KEEPALIVE_FRESH_HOURS)}
+    return keep_alive()
+
+
 def keep_alive():
     """トークン延命のための最小API呼び出し（batch/ne_keepalive.py から毎日実行する）。
 

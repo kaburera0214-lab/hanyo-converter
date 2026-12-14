@@ -85,7 +85,8 @@ def _ne_provider():
         "label": "ネクストエンジン",
         "state_name": ne_keepalive.STATE_NAME,   # 既存の ne_keepalive.json を使い続ける
         "auth_error": client.NEAuthError,
-        "touch": client.keep_alive,
+        # 最近ほかの処理がトークンを更新していれば呼ばない（NE APIは回数課金。2026-12-14）
+        "touch": client.keep_alive_if_needed,
         "is_configured": lambda: True,           # NEは常に必須（未設定なら失敗として出す）
         "required": True,
         "lifetime": "3日",
@@ -210,7 +211,8 @@ def run_one(provider, now=None):
         state.pop("last_alert_date", None)
         save_state(state_name, state)
         return {**base, "ok": True,
-                "message": ("トークンを更新しました" if rotated
+                "message": (info["note"] if info.get("note")
+                            else "トークンを更新しました" if rotated
                             else "トークンは有効です（更新不要）")}
     except provider["auth_error"] as exc:
         # 失効。ブラウザでの再認可が必要＝現場スタッフが自分でできる
