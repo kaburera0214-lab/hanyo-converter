@@ -1,0 +1,117 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+"""
+単発バッチ: Yahoo で「NEは廃盤（ﾒｰｶｰ取扱中止）・在庫0」なのに公開中の商品を、非公開にする（2026-12-14 ユーザー決定）。
+
+  python batch/yahoo_hide_haiban.py          # ドライラン（件数だけ出す・何も送らない）
+  python batch/yahoo_hide_haiban.py --live   # 本番: 項目指定（type=4）で display=0 を送り、反映を予約する
+
+決まり（AIworkspace/rakuten-nouki-guard/src/rules.py と同じ）:
+  - Yahoo で公開中（display=1）の商品だけ
+  - NE の区分は個別商品コード（無ければ商品コード、セットなら構成品）で見る。1つでも ﾒｰｶｰ取扱中止 なら廃盤
+  - NE のフリー在庫が1つでもあれば売り切るまで公開のまま
+  - ポポンデッタ（仕入先 p003）は何もしない（ﾒｰｶｰ取扱中止は欠品扱い）
+  - NE で区分を決められない商品は触らない
+入力は Drive の最新 yahoo_leadtime_*.csv（yahoo-leadtime-dump）・master_auto_*.csv・setgoods_auto_*.csv。
+
+項目指定アップロードは CSV に書いた列（code・display）だけを変える。editItem / type=2 は使わない（使用禁止）。
+公開リポジトリなので、商品コードはログに出さない。送った一覧は Drive に yahoo_hide_haiban_YYYYMMDD_NNN.csv で残す。
+"""
+import argparse
+import csv
+import io
+import os
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+from batch import st_shim                          # noqa: E402
+st_shim.install()
+
+from lib import master_store                       # noqa: E402
+from lib.invoice import drive_master               # noqa: E402
+from lib.yahoo_api import item_upload             # noqa: E402
+from lib.yahoo_api import items as yitems          # noqa: E402
+
+TAG = "[yahoo_hide_haiban]"
+NO_TOUCH = {"p003"}
+CHUNK = 500
+
+
+def _latest(prefix):
+    files = sorted(drive_master.list_files(master_store.folder_id(), prefix), key=lambda f: f["name"])
+    if not files:
+        raise RuntimeError(f"Drive に {prefix}* がありません")
+    f = files[-1]
+    text = drive_master.download_bytes(f["id"]).decode("utf-8-sig")
+    return list(csv.DictReader(io.StringIO(text))), f["name"]
+
+
+def sub_codes(field):
+    return [p.rsplit("=", 1)[1].strip().lower() for p in (field or "").split("&") if "=" in p]
+
+
+def targets(yrows, ne, sets):
+    out, unknown = [], 0
+    for r in yrows:
+        if r.get("display") != "1":
+            continue
+        codes = sub_codes(r.get("sub-code", "")) or [r["code"].lower()]
+        rows = []
+        for c in codes:
+            rows += [ne[c]] if c in ne else [ne.get(x) for x in sets.get(c, [None])]
+        if not rows or any(x is None for x in rows):
+            unknown += 1
+            continue
+        if not any(x.get("取扱区分") == "ﾒｰｶｰ取扱中止" for x in rows):
+            continue
+        if rows[0].get("仕入先コード") in NO_TOUCH:
+            continue
+        if any(int(float(x.get("フリー在庫数") or 0)) > 0 for x in rows):
+            continue
+        out.append(r["code"])
+    return out, unknown
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--live", action="store_true")
+    a = ap.parse_args()
+    yrows, yname = _latest("yahoo_leadtime_")
+    mrows, mname = _latest("master_auto_")
+    srows, sname = _latest("setgoods_auto_")
+    ne = {r["商品コード"].lower(): r for r in mrows}
+    sets = {}
+    for r in srows:
+        sets.setdefault(r["セット商品コード"].lower(), []).append(r["構成商品コード"].lower())
+    codes, unknown = targets(yrows, ne, sets)
+    print(f"{TAG} 入力 {yname}・{mname}・{sname}", flush=True)
+    print(f"{TAG} 公開中 {sum(1 for r in yrows if r.get('display') == '1')}商品 → 非公開にする {len(codes)}商品"
+          f"（NEで区分を決められず触らない {unknown}商品）", flush=True)
+    if not a.live:
+        print(f"{TAG} ドライラン。何も送っていません", flush=True)
+        return
+    buf = io.StringIO()
+    w = csv.writer(buf, lineterminator="\n")
+    w.writerow(["code", "display"])
+    w.writerows([[c, 0] for c in codes])
+    name = drive_master.upload_versioned(buf.getvalue().encode("utf-8"), "yahoo_hide_haiban", master_store.folder_id())
+    print(f"{TAG} 送る一覧を {name} に保存", flush=True)
+    ng = 0
+    for i in range(0, len(codes), CHUNK):
+        chunk = codes[i:i + CHUNK]
+        body = "code,display\r\n" + "".join(f"{c},0\r\n" for c in chunk)
+        ok, errors = item_upload.upload_field_specified(body.encode("cp932", errors="replace"), "hide_haiban.csv")
+        print(f"{TAG} アップロード {i + len(chunk)}/{len(codes)} {'受付' if ok else '要確認'}"
+              f"{'' if ok else ' ' + '／'.join(str(e)[:120] for e in errors[:3])}", flush=True)
+        ng += 0 if ok else 1
+    pub_ok, busy, errs = yitems.reserve_publish_retry()
+    print(f"{TAG} 反映の予約: {'受付' if pub_ok else '要確認'}{'（混雑）' if busy else ''} {'／'.join(str(e)[:120] for e in errs[:3])}", flush=True)
+    # 反映は非同期。確かめるのは、このあと yahoo-leadtime-dump を回して display が 0 になったかを見る
+    if ng or not pub_ok:
+        raise SystemExit(f"受け付けられなかったアップロード {ng}回・反映の予約 {pub_ok}")
+
+
+if __name__ == "__main__":
+    main()

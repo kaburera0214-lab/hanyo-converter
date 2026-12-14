@@ -1,0 +1,36 @@
+name: yahoo-hide-haiban-once
+
+# 単発（手動実行のみ）: NEで廃盤・在庫0なのにYahooで公開中の商品を非公開にする（2026-12-14 ユーザー決定）。
+# live=false はドライラン（件数だけ）。
+on:
+  workflow_dispatch:
+    inputs:
+      live:
+        description: "true で本番（display=0 を送る）"
+        required: false
+        default: "false"
+
+concurrency:
+  group: yahoo-upload
+  cancel-in-progress: false
+
+jobs:
+  hide:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install pandas requests google-api-python-client google-auth
+      - name: Hide discontinued sold-out items on Yahoo
+        env:
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          YAHOO_CLIENT_ID: ${{ secrets.YAHOO_CLIENT_ID }}
+          YAHOO_CLIENT_SECRET: ${{ secrets.YAHOO_CLIENT_SECRET }}
+          YAHOO_SELLER_ID: ${{ secrets.YAHOO_SELLER_ID }}
+        run: |
+          if [ "${{ github.event.inputs.live }}" = "true" ]; then python batch/yahoo_hide_haiban.py --live; else python batch/yahoo_hide_haiban.py; fi
