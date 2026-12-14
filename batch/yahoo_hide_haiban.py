@@ -76,11 +76,51 @@ def targets(yrows, ne, sets):
     return out, unknown
 
 
+def fix_category(live):
+    """カテゴリ未設定で弾かれた商品に、推定したプロダクトカテゴリと display=0 を一緒に送る（2026-12-14 ユーザー「カテゴリを埋めて隠す」）。
+    推定は category_repair（連番の近い店内商品 → 同一JAN → 商品名の類似）。推定の一覧は Drive に残し、ログには商品コードを出さない。"""
+    from lib.yahoo_api import category_repair, upload_check
+    codes = []
+    for c in upload_check.recent_item_checks(5):
+        if c["error_num"]:
+            codes += [e["data_key"] for e in upload_check.check_errors(c["check_id"]) if e["code"] == "U-001-0291"]
+    codes = list(dict.fromkeys(x.strip().lower() for x in codes if x))
+    if not codes:
+        print(f"{TAG} カテゴリ未設定で弾かれた商品はありません", flush=True)
+        return
+    plans, failures = category_repair.plan_categories(codes)
+    buf = io.StringIO()
+    w = csv.writer(buf, lineterminator="\n")
+    w.writerow(["code", "name", "product-category", "category_name", "source", "score", "reason"])
+    for code, p in plans.items():
+        w.writerow([code, p.get("name", ""), p["category_id"], p.get("category_name", ""), p.get("source", ""), p.get("score"), p.get("reason", "")])
+    for code, err in failures.items():
+        w.writerow([code, "", "", "", "推定できず", "", err[:200]])
+    name = drive_master.upload_versioned(buf.getvalue().encode("utf-8"), "yahoo_hide_category_plan", master_store.folder_id())
+    print(f"{TAG} 対象 {len(codes)}商品・推定できた {len(plans)}・できず {len(failures)}。一覧 {name}", flush=True)
+    for i, p in enumerate(plans.values(), 1):
+        print(f"{TAG}   {i}: カテゴリ {p['category_id']} {p.get('category_name', '')} 根拠 {p.get('source')} 類似度 {p.get('score')}", flush=True)
+    if not live:
+        print(f"{TAG} ドライラン。何も送っていません", flush=True)
+        return
+    body = "code,display,product-category\r\n" + "".join(f"{c},0,{p['category_id']}\r\n" for c, p in plans.items())
+    ok, errors = item_upload.upload_field_specified(body.encode("cp932", errors="replace"), "hide_haiban_category.csv")
+    print(f"{TAG} アップロード {len(plans)}商品 {'受付' if ok else '要確認 ' + '／'.join(str(e)[:120] for e in errors[:3])}", flush=True)
+    pub_ok, busy, errs = yitems.reserve_publish_retry()
+    print(f"{TAG} 反映の予約: {'受付' if pub_ok else '要確認'}", flush=True)
+    if not ok or not pub_ok:
+        raise SystemExit("送れませんでした")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--live", action="store_true")
+    ap.add_argument("--fix-category", action="store_true",
+                    help="直近のアップロードでカテゴリ未設定（U-001-0291）で弾かれた商品のカテゴリを推定する。--live と一緒なら送る")
     ap.add_argument("--check", action="store_true", help="直近のアップロードの行ごとのエラーを件数で出す（商品コードは出さない）")
     a = ap.parse_args()
+    if a.fix_category:
+        return fix_category(a.live)
     if a.check:
         from collections import Counter
         from lib.yahoo_api import upload_check
