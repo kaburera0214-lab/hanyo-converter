@@ -42,7 +42,9 @@ BUSY_WAIT, BUSY_TRIES = 60, 15
 # 推定を人の目で直したもの（2026-12-14 推定一覧 yahoo_hide_category_plan_20261214_001 を見て）
 #   ふうせんヘリコプター（理科の工作キット）が同一JANの他店の登録から「三線弦」になった → その他おもちゃ
 #   洗えるビーンズコレクション（キャラクターのぬいぐるみ）の2つが「その他おもちゃ」になった → シリーズの他と同じぬいぐるみ
-CATEGORY_OVERRIDES = {"artc4162": 2159, "shad8109": 2134, "shad8112": 2134}
+#   2159・4249 は Yahoo のプロダクトカテゴリとしては存在しない（U-001-0363）→ 近い連番の店内商品が使っている番号にする
+#     artc4162 → 2651（artc4161 フィンガーブラックライト＝理科教材）／artc3708 ヘアターバン → 2960（artc4154〜 はちまき）
+CATEGORY_OVERRIDES = {"artc4162": 2651, "artc3708": 2960, "shad8109": 2134, "shad8112": 2134}
 
 
 def _latest(prefix):
@@ -87,7 +89,7 @@ def fix_category(live):
     codes = []
     for c in upload_check.recent_item_checks(5):
         if c["error_num"]:
-            codes += [e["data_key"] for e in upload_check.check_errors(c["check_id"]) if e["code"] == "U-001-0291"]
+            codes += [e["data_key"] for e in upload_check.check_errors(c["check_id"]) if e["code"] in ("U-001-0291", "U-001-0363")]
     codes = list(dict.fromkeys(x.strip().lower() for x in codes if x))
     if not codes:
         print(f"{TAG} カテゴリ未設定で弾かれた商品はありません", flush=True)
