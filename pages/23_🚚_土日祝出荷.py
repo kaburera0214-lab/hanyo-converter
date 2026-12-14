@@ -146,8 +146,11 @@ def pickup_panel(s):
         if st.session_state.get(key):
             st.info("受け付けました。倉庫のPCがヤマトに頼んでいます…（1分ほどかかります）")
             return
-        st.warning("{}までに、今日の作業が終わりそうな時刻を選んで「頼む」を押してください。"
-                   "選ばないときは「おすすめ」の時刻でヤマトに頼みます。".format(str(pk.get("deadline") or "9:55").lstrip("0")))
+        auto = str(pk.get("auto") or "").lstrip("0")
+        st.warning("{}までに、今日の作業が終わりそうな時刻を選んで「頼む」を押してください。".format(
+            str(pk.get("deadline") or "9:55").lstrip("0"))
+            + ("選ばないときは {} でヤマトに頼みます（おすすめより遅め）。".format(auto) if auto
+               else "選ばないときは、おすすめより遅めの時刻でヤマトに頼みます。"))
         cols = st.columns(3)
         pup, te = c.get("パピー") or {}, c.get("Team EC") or {}
         people = pk.get("people") or ""
