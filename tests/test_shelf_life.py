@@ -253,3 +253,81 @@ def test_placeorder_params_requires_digits():
     assert sl.placeorder_params(" 8172 ")["place_order_row_place_order_id-eq"] == "8172"
     with pytest.raises(ValueError):
         sl.placeorder_params("abc")
+
+
+# ── あるべき数（NEの今の在庫を、記録のロットに先入れ先出しで割り振る） ──
+LOTS = [{"商品コード": "menk0001-03", "賞味期限": D(2027, 2, 25), "見込み": 6, "出どころ": ""},
+        {"商品コード": "menk0001-03", "賞味期限": D(2027, 4, 5), "見込み": 2, "出どころ": ""},
+        {"商品コード": "menk0001-03", "賞味期限": D(2027, 6, 1), "見込み": 10, "出どころ": ""}]
+
+
+def test_should_be_takes_sold_from_oldest_lot():
+    # 記録上18、NEは13 → 売れた5は期限の古いロットから
+    out = sl.should_be_lots(LOTS, {"menk0001-03": 13}, ["menk0001-03"])
+    assert [(r["賞味期限"], r["あるべき"]) for r in out] == [
+        (D(2027, 2, 25), 1), (D(2027, 4, 5), 2), (D(2027, 6, 1), 10)]
+
+
+def test_should_be_drops_sold_out_lots_and_shows_unknown_surplus():
+    out = sl.should_be_lots(LOTS, {"menk0001-03": 10}, ["menk0001-03"])
+    assert [(r["賞味期限"], r["あるべき"]) for r in out] == [(D(2027, 6, 1), 10)]
+    more = sl.should_be_lots(LOTS, {"menk0001-03": 21, "menk0001-05": 4}, ["menk0001-03", "menk0001-05"])
+    assert more[-2:] == [{"商品コード": "menk0001-03", "賞味期限": None, "あるべき": 3, "記録上": 0},
+                         {"商品コード": "menk0001-05", "賞味期限": None, "あるべき": 4, "記録上": 0}]
+
+
+def test_should_be_skips_code_ne_could_not_read():
+    assert sl.should_be_lots(LOTS, {}, ["menk0001-03"]) == []
+
+
+def _row(**kw):
+    r = {"商品コード": "menk0001-03", "賞味期限": D(2027, 4, 5), "あるべき": 2, "合っている": False,
+         "実数": None, "理由": None, "備考": ""}
+    r.update(kw)
+    return r
+
+
+def test_counted_rows_ok_pending_and_reason_required():
+    out, problems, pending = sl.counted_rows([
+        _row(合っている=True),
+        _row(),                                   # まだ数えていない
+        _row(実数=1),                              # 理由が無い
+        _row(実数=1, 理由=sl.DIFF_REASON_OTHER),     # その他なのに備考なし
+        _row(実数=0, 理由="見つからない（紛失）"),
+        _row(実数=2),                              # あるべき数と同じなら理由は要らない
+    ])
+    assert pending == 1 and len(problems) == 2
+    assert [(r["数量"], r["理由"]) for r in out] == [(2, ""), (0, "見つからない（紛失）"), (2, "")]
+
+
+def test_counted_rows_unknown_lot_needs_expiry():
+    _out, problems, _p = sl.counted_rows([_row(賞味期限=None, 合っている=True, あるべき=3)])
+    assert problems and "賞味期限" in problems[0]
+
+
+def test_count_diffs_become_ne_moves():
+    counted, _, _ = sl.counted_rows([
+        _row(実数=0, 理由="破損・廃棄した"),
+        _row(商品コード="menk0001-05", 賞味期限=D(2027, 6, 1), あるべき=0, 実数=3, 理由="記録に無いロットがあった"),
+        _row(合っている=True, 賞味期限=D(2027, 6, 1), あるべき=10)])
+    diffs = sl.count_diffs(counted)
+    assert diffs["menk0001-03"][0] == -2 and diffs["menk0001-05"][0] == 3
+    judged = sl.judge_check_rows([{"商品コード": r["商品コード"], "数量": r["数量"], "賞味期限": r["賞味期限"]}
+                                  for r in counted], KINDS, D(2026, 12, 15))
+    got = {m["code"]: m["delta"] for m in sl.stock_moves(judged, SPLITS, diffs)["moves"]}
+    assert got == {"menk0001-03": -2, "menk0001-05": 3}
+    assert "あるべき2→実数0（破損・廃棄した）" == sl.check_note(counted[0])
+
+
+def test_expected_lots_carry_over_split_and_drop_in_house():
+    checks = pd.DataFrame([
+        {"チェックID": "K1", "保存日時": "2027-01-05 10:00:00", "チェック日": "2027/01/05",
+         "商品コード": c, "商品名": "", "数量": q, "賞味期限": e, "有効月数": "", "区分": z,
+         "備考": "", "登録者": ""}
+        for c, q, e, z in [("menk0001-03", 6, "2027/02/25", sl.ZONE_IN_HOUSE),
+                           ("menk0002-01", 1, "2027/04/05", sl.ZONE_TO_SINGLE),
+                           ("menk0001-01", 3, "2027/06/15", sl.ZONE_NONE)]], columns=sl.CHECK_COLUMNS)
+    lots = sl.expected_lots(checks, pd.DataFrame(columns=sl.ARRIVAL_COLUMNS), SPLITS)
+    got = {(l["商品コード"], l["賞味期限"]): l["見込み"] for l in lots}
+    assert got == {("menk0001-01", D(2027, 4, 5)): 4, ("menk0001-04", D(2027, 4, 5)): 2,
+                   ("menk0001-01", D(2027, 6, 15)): 3}

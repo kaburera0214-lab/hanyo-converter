@@ -82,7 +82,7 @@ ZONE_RULES = [
 ]
 
 # NEに送る入出庫履歴の事由（50文字まで）
-STOCK_REASON = "賞味期限チェック {ym}（単品移行・在庫落とし）"
+STOCK_REASON = "賞味期限チェック {ym}（在庫落とし・単品移行・数え直し）"
 # 1商品で一度に動かせる数の上限（打ち間違いで大きく動かさないため。箱10個の分解＝単品60個まで）
 STOCK_MAX_DELTA = 60
 
@@ -340,10 +340,11 @@ def latest_check(checks_df):
     return df[df["チェックID"].astype(str) == last]
 
 
-def expected_lots(checks_df, arr_df):
+def expected_lots(checks_df, arr_df, splits=None):
     """今回数えるロットの見込み ＝ 前回チェックで残っていた数 ＋ そのあと登録された入荷。
 
-    前回から今回までに出荷された数は分からないので、数量は「最大でこれだけあるはず」の目安。
+    社内販売へ出したロットは除き、単品へ移行した箱は中身を同じ期限の単品ロットとして引き継ぐ（splits）。
+    出荷で減った分はここでは引かない（should_be_lots でNEの今の在庫から割り振る）。
     戻り値: [{商品コード, 賞味期限(date), 見込み, 出どころ}]（商品コード→期限の順）
     """
     last = latest_check(checks_df)
@@ -356,11 +357,23 @@ def expected_lots(checks_df, arr_df):
             qty = int(float(r["数量"] or 0))
         except (TypeError, ValueError):
             qty = 0
-        if exp and qty > 0:
-            key = (str(r["商品コード"]), exp)
-            lots.setdefault(key, {"見込み": 0, "出どころ": set()})
-            lots[key]["見込み"] += qty
-            lots[key]["出どころ"].add("前回の残り")
+        if not (exp and qty > 0):
+            continue
+        zone = str(r.get("区分") or "")
+        if zone == ZONE_IN_HOUSE:
+            continue                      # 社内販売へ出した（NEの在庫からも落とした）
+        if zone == ZONE_TO_SINGLE:
+            # 箱は分解した。中身は同じ期限の単品のロットとして引き継ぐ
+            for c, n in parse_split((splits or {}).get(str(r["商品コード"]), "")):
+                key = (c, exp)
+                lots.setdefault(key, {"見込み": 0, "出どころ": set()})
+                lots[key]["見込み"] += n * qty
+                lots[key]["出どころ"].add(f"{r['商品コード']}を分解")
+            continue
+        key = (str(r["商品コード"]), exp)
+        lots.setdefault(key, {"見込み": 0, "出どころ": set()})
+        lots[key]["見込み"] += qty
+        lots[key]["出どころ"].add("前回の残り")
     for _, r in effective_arrivals(arr_df).iterrows():
         if since and str(r["登録日時"]) <= since:
             continue
@@ -374,6 +387,116 @@ def expected_lots(checks_df, arr_df):
     return [{"商品コード": k[0], "賞味期限": k[1], "見込み": v["見込み"],
              "出どころ": "・".join(sorted(v["出どころ"]))}
             for k, v in sorted(lots.items())]
+
+
+# ── あるべき数（NEの今の在庫から） ──
+# 倉庫で数える前に「こうあるべき」をロットごとに出し、合っていればチェックするだけにする（2026-12-15 本人）。
+# NEの在庫数は商品コードごとの合計しか分からないので、ロットへの割り振りは先入れ先出しの前提で、
+# 売れた分を期限の古いロットから引く（＝NEの在庫を期限の新しいロットから順に埋める）。
+UNKNOWN_LOT = "記録に無い分"
+DIFF_REASONS = ["破損・廃棄した", "見つからない（紛失）", "記録に無いロットがあった",
+                "数え直したら多かった", "その他（備考に書く）"]
+DIFF_REASON_OTHER = DIFF_REASONS[-1]
+
+
+def should_be_lots(lots, ne_stock, codes):
+    """lots: expected_lots() の結果（前回の残り＋入荷＝記録上のロット）
+    ne_stock: {商品コード: NEの在庫数}。codes: 対象の商品コード（並び順もこれ）
+    戻り値: [{商品コード, 賞味期限(date|None), あるべき, 記録上}]（あるべき0のロットは出さない）
+      賞味期限 None ＝ NEの方が記録より多い分（UNKNOWN_LOT）。数えるときに期限を入れてもらう。"""
+    out = []
+    by_code = {}
+    for l in lots:
+        by_code.setdefault(l["商品コード"], []).append(l)
+    for code in codes:
+        if code not in ne_stock:
+            continue
+        left = max(int(ne_stock[code] or 0), 0)
+        mine = sorted(by_code.get(code, []), key=lambda l: l["賞味期限"], reverse=True)
+        rows = []
+        for l in mine:
+            n = min(left, int(l["見込み"]))
+            left -= n
+            if n > 0:
+                rows.append({"商品コード": code, "賞味期限": l["賞味期限"], "あるべき": n,
+                             "記録上": int(l["見込み"])})
+        if left > 0:
+            rows.append({"商品コード": code, "賞味期限": None, "あるべき": left, "記録上": 0})
+        out.extend(sorted(rows, key=lambda r: (r["賞味期限"] is None, r["賞味期限"] or dt.date.max)))
+    return out
+
+
+def _int_or_none(v):
+    try:
+        if v is None or (isinstance(v, float) and v != v) or str(v).strip() in ("", "<NA>", "nan"):
+            return None
+        return int(float(v))
+    except (TypeError, ValueError):
+        return None
+
+
+def counted_rows(rows):
+    """画面の行 → (数えた結果 [{商品コード, 賞味期限, 数量, あるべき, 理由, 備考}], 足りない入力 [文],
+    まだ手を付けていない行の数)。
+    rows: [{商品コード, 賞味期限, あるべき, 合っている, 実数, 理由, 備考}]
+      合っている ＝ 実数はあるべき数のまま。違うときは実数と理由が要る（その他なら備考も）。
+      記録に無い分（期限なし）は、合っていても期限を入れてもらう。"""
+    out, problems, pending = [], [], 0
+    for r in rows:
+        code = str(r.get("商品コード") or "").strip()
+        if not code:
+            continue
+        exp = to_date(r.get("賞味期限"))
+        should = _int_or_none(r.get("あるべき")) or 0
+        actual = _int_or_none(r.get("実数"))
+        reason = str(r.get("理由") or "").strip()
+        note = str(r.get("備考") or "").strip()
+        name = f"{code}（期限 {fmt_date(exp) or '未入力'}）"
+        if bool(r.get("合っている")) and (actual is None or actual == should):
+            qty, reason = should, ""
+        elif actual is None:
+            pending += 1          # まだ数えていない（チェックも実数も無い）
+            continue
+        elif actual == should:
+            qty, reason = actual, ""
+        else:
+            qty = actual
+            if not reason:
+                problems.append(f"{name}: あるべき{should} → 実数{actual}の理由を選んでください")
+                continue
+            if reason == DIFF_REASON_OTHER and not note:
+                problems.append(f"{name}: 理由が「その他」のときは備考に中身を書いてください")
+                continue
+        if qty < 0:
+            problems.append(f"{name}: 実数がマイナスです")
+            continue
+        if qty > 0 and not exp:
+            problems.append(f"{name}: 賞味期限を入れてください（記録に無いロットは棚の表示を見て）")
+            continue
+        out.append({"商品コード": code, "賞味期限": exp, "数量": qty, "あるべき": should,
+                    "理由": reason, "備考": note})
+    return out, problems, pending
+
+
+def count_diffs(counted):
+    """あるべき数と実数の差 → {商品コード: (差, 内訳)}。NEの在庫もこの差だけ直す。"""
+    acc = {}
+    for r in counted:
+        d = r["数量"] - r["あるべき"]
+        if d:
+            n, notes = acc.get(r["商品コード"], (0, []))
+            acc[r["商品コード"]] = (n + d, notes + [f"数え直し {d:+d}（{r['理由']}）"])
+    return {c: (n, "・".join(notes)) for c, (n, notes) in acc.items() if n}
+
+
+def check_note(r):
+    """記録の備考: あるべき数と違ったら、その数と理由を残す。"""
+    parts = []
+    if r["数量"] != r["あるべき"]:
+        parts.append(f"あるべき{r['あるべき']}→実数{r['数量']}（{r['理由']}）")
+    if r["備考"]:
+        parts.append(r["備考"])
+    return " / ".join(parts)
 
 
 def judge_check_rows(rows, kinds, check_date):
@@ -405,12 +528,13 @@ def _agg(judged, zone):
     return sorted(acc.items())
 
 
-def stock_moves(judged, splits):
+def stock_moves(judged, splits, diffs=None):
     """区分 → NEの在庫の動き。
     戻り値: {"moves": [{"code", "delta", "内訳"}], "errors": [文], "promo": [(code, qty)],
              "consult": [文]}
       - 単品へ移行: 贈答用を −箱数、単品移行先を ＋（中身×箱数）
       - 社内販売ゾーン: 単品を −数
+      - 数え直し（diffs）: あるべき数と実数の差（破損・紛失・記録に無いロットなど）
     同じ商品コードの動きは1行にまとめる（NEへは1商品1行で送るため）。"""
     net, notes, errors = {}, {}, []
 
@@ -428,6 +552,8 @@ def stock_moves(judged, splits):
             add(c, n * qty, f"{code}×{qty}から +{n * qty}")
     for code, qty in _agg(judged, ZONE_IN_HOUSE):
         add(code, -qty, f"社内販売へ {qty}")
+    for code, (d, note) in sorted((diffs or {}).items()):
+        add(code, d, note)
     moves = [{"code": c, "delta": d, "内訳": "・".join(notes[c])}
              for c, d in sorted(net.items()) if d != 0]
     for m in moves:
