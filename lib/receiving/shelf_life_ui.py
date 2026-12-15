@@ -406,7 +406,9 @@ def _ne_call(endpoint, params=None):
 def _read_ne(items):
     from lib.ne_api import stock
     rows = stock.read(_ne_call, list(items))
-    st.session_state[_NE_NOW] = {"stock": rows, "at": dt.datetime.now().strftime("%m/%d %H:%M")}
+    from zoneinfo import ZoneInfo          # Streamlit Cloud は世界標準時で動くので日本時間に直す
+    now = dt.datetime.now(ZoneInfo("Asia/Tokyo"))
+    st.session_state[_NE_NOW] = {"stock": rows, "at": now.strftime("%m/%d %H:%M")}
 
 
 def _check_base(checks, arr, items, ne_rows):
@@ -416,7 +418,7 @@ def _check_base(checks, arr, items, ne_rows):
     df = pd.DataFrame([{"商品": _label(r["商品コード"], items),
                         "賞味期限": pd.Timestamp(r["賞味期限"]) if r["賞味期限"] else pd.NaT,
                         "あるべき": r["あるべき"], "合っている": False, "実数": None, "理由": None,
-                        "備考": "" if r["賞味期限"] else f"{sl.UNKNOWN_LOT}（期限を入れてください）"}
+                        "備考": "" if r["賞味期限"] else sl.UNKNOWN_LOT}
                        for r in should], columns=list(_COLS))
     return df.astype({"あるべき": "Int64", "実数": "Int64", "合っている": bool})
 
@@ -435,7 +437,7 @@ def render_check(folder_id, ne_df):
 
     st.caption("毎月1日〜5日に、棚にある賞味期限商品をロットごとに数えます。")
     st.info("**NEの今の在庫と入荷記録から「あるべき数」を出しています。**\n\n"
-            "① 棚で数えて、合っていれば「合っている」に✅（全部合っていれば下のボタン1つ）\n\n"
+            "① 棚で数えて、合っていれば「OK」に✅（全部合っていれば下のボタン1つ）\n\n"
             "② 違うときだけ「実数」と「理由」を入れる（破損・紛失・記録に無いロットなど）\n\n"
             "③ 「記録してNEに反映」を押す。期限の近いものの在庫落とし・単品移行と、数の違いはツールがNEに反映します。")
     for line in sl.rule_lines():
@@ -485,16 +487,19 @@ def render_check(folder_id, ne_df):
             "商品": st.column_config.SelectboxColumn(
                 options=[_label(c, items) for c in items], width="medium", required=True,
                 help="記録に無いロットを見つけたら、いちばん下に行を足す"),
-            "賞味期限": st.column_config.DateColumn(format="YYYY/MM/DD", width="small"),
+            "賞味期限": st.column_config.DateColumn(format="YYYY/MM/DD", width="small",
+                                                  help="空欄は「記録に無い分」。棚の表示を見て入れる"),
             "あるべき": st.column_config.NumberColumn(disabled=True, width="small",
                                                     help="NEの今の在庫を、記録のロットに割り振った数"),
-            "合っている": st.column_config.CheckboxColumn("合っている", width="small"),
+            "合っている": st.column_config.CheckboxColumn("OK", width="small",
+                                                       help="棚の数があるべき数と合っていれば✅"),
             "実数": st.column_config.NumberColumn(min_value=0, step=1, width="small",
                                                 help="違うときだけ。無くなっていたら0"),
             "理由": st.column_config.SelectboxColumn(options=sl.DIFF_REASONS, width="medium",
                                                    help="実数があるべき数と違うときは必須"),
             "備考": st.column_config.TextColumn(width="small"),
         })
+    st.caption("賞味期限が空欄の行は「記録に無い分」（NEの在庫が記録より多い分）。棚で期限を見て入れてください。")
     st.session_state[_CHK_EDITED] = ed
 
     kinds = {c: v["種別"] for c, v in items.items()}
