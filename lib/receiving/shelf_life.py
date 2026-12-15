@@ -293,9 +293,11 @@ def placeorder_params(order_no):
 
 
 def rows_from_placeorder(ne_rows, target_codes):
-    """発注明細 → (入力行 [{商品コード, 数量}], 対象外の商品 [文])。
+    """発注明細 → (入力行 [{商品コード, 数量}], 対象外の商品 [文])。商品コードは大文字・小文字を区別しない。
     キャンセルした明細は使わない。同じ商品は数量を合算。数量は発注数（届いた数と違えば画面で直す）。"""
     qty, other = {}, []
+    # NEの発注明細は商品コードが大文字で入っていることがある（MENK0001-01。2026-12-15 本番で確認）
+    by_lower = {str(c).lower(): c for c in target_codes}
     for r in ne_rows or []:
         if str(r.get("place_order_row_cancel_flag") or "") == "1":
             continue
@@ -304,7 +306,8 @@ def rows_from_placeorder(ne_rows, target_codes):
             n = int(float(r.get("place_order_row_place_quantity") or 0))
         except (TypeError, ValueError):
             n = 0
-        if code in target_codes:
+        if code.lower() in by_lower:
+            code = by_lower[code.lower()]
             qty[code] = qty.get(code, 0) + n
         elif code:
             other.append(code)

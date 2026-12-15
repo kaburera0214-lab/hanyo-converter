@@ -237,7 +237,7 @@ def test_rows_from_placeorder_filters_targets_and_cancel():
     ne = [
         {"place_order_row_goods_id": "menk0001-01", "place_order_row_place_quantity": "10",
          "place_order_row_cancel_flag": "0"},
-        {"place_order_row_goods_id": "menk0001-01", "place_order_row_place_quantity": "2",
+        {"place_order_row_goods_id": "MENK0001-01", "place_order_row_place_quantity": "2",   # NEは大文字のことがある
          "place_order_row_cancel_flag": "0"},
         {"place_order_row_goods_id": "menk0002-02", "place_order_row_place_quantity": "1",
          "place_order_row_cancel_flag": "1"},                      # キャンセルは使わない
