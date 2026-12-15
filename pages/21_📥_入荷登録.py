@@ -19,6 +19,9 @@ JANをスキャン → 商品マスタから商品コード・商品名を自動
 経路が変わったときにコードだけ直って文言が古いまま残るのを防ぐため。
 tests/test_mall_routes.py で検証している）。
 
+画面上部の切り替えで、賞味期限のある商品の「🍜 賞味期限商品登録」「📅 賞味期限チェック（月次）」
+も同じページで行う（2026-12-15〜。画面は lib/receiving/shelf_life_ui.py、決まりは shelf_life.py）。
+
 判定ロジックは価格改定の「梱包サイズ変更」を流用（lib/receiving/plan.py → lib/pricing/pipeline.py）。
 """
 import pandas as pd
@@ -66,6 +69,29 @@ if _lib_version_gap():
              "自動での読み直しでも直りませんでした。"
              "**右上の「Manage app」→「Reboot app」で再起動してください。**"
              f"　（読み込めない項目: {'、'.join(_lib_version_gap())}）")
+    st.stop()
+
+# ── 作業の切り替え（2026-12-15〜）──────────────────────────────
+# 入荷登録の中に「新商品登録」（これまでの機能）と、賞味期限のある商品の
+# 「賞味期限商品登録」「賞味期限チェック（月次）」を置く。賞味期限の2つは
+# lib/receiving/shelf_life_ui.py（決まりの正本は lib/receiving/shelf_life.py）。
+from lib.receiving import shelf_life_ui as _sl_ui
+
+MODE_NEW = "🆕 新商品登録"
+_mode = st.radio("作業", [MODE_NEW, _sl_ui.MODE_ARRIVAL, _sl_ui.MODE_CHECK],
+                 horizontal=True, key="recv_mode", label_visibility="collapsed")
+if _mode != MODE_NEW:
+    from lib import master_store as _ms
+    with st.spinner("商品マスタの最新版を確認中…"):
+        _ne_df, _ne_meta = _ms.load_master()
+    if _ne_df is None:
+        st.error("NE商品マスタを読み込めませんでした。新商品登録の画面の「📚 NE商品マスタ」を"
+                 "確認してください。（" + str(_ne_meta) + "）")
+        st.stop()
+    if _mode == _sl_ui.MODE_ARRIVAL:
+        _sl_ui.render_arrival(_ms.folder_id(), _ne_df, _ms.jan_dict(_ne_df))
+    else:
+        _sl_ui.render_check(_ms.folder_id(), _ne_df)
     st.stop()
 
 st.caption("JANをスキャン → 資材・ロケーション・配送サイズを選んで「🚀 更新を実行」。"

@@ -1,0 +1,529 @@
+# -*- coding: utf-8 -*-
+"""
+賞味期限のある商品の入荷記録と、月次の賞味期限チェック（入荷登録ページの2つのモード）。
+
+これまでの運用（2026-12-15 時点・バックオフィスチームのTrelloより）:
+  - 入荷時: スプレッドシート「賞味期限管理」の「入荷チェック」に入荷日・発注番号・商品・数量・
+    賞味期限を手入力し、半年以上あるかを見る（半年未満はメーカーに確認）
+    出典: 【入庫】入庫のやり方・イレギュラー対応 の「先入れ先出しについて」
+  - 月初（1日〜5日）: 棚の全ロットの期限を「賞味期限チェック」に書き、期限月で区分を決め、
+    Chatworkの定型文でワン（在庫修正）とマーケ（販促）に依頼する
+    出典: 【月次】賞味期限チェック（バックオフィスチームのボード）
+
+**区分の決まりは ZONE_RULES がこのツールの正本。** 画面の案内文・依頼文はここから組み立てる
+（tests/test_shelf_life.py で決まりと文言のズレを検出する）。決まりを変えたらここだけ直す。
+
+記録はDrive（商品マスタと同じフォルダ）のCSVに**追記だけ**する。
+  - shelf_life_items.csv    … 対象商品（行を足していき、商品コードごとに最新行が有効）
+  - shelf_life_arrivals.csv … 入荷記録（取消も「取消」の行を足す。元の行は消さない）
+  - shelf_life_checks.csv   … 月次チェック（やり直しは新しいチェックIDで足す。最新が有効）
+Driveから読めなかったときは空として扱わずエラーにする（「記録が無い」と「読めない」を混ぜない）。
+"""
+import datetime as dt
+import io
+import re
+
+import pandas as pd
+
+ITEMS_FILE = "shelf_life_items.csv"
+ARRIVALS_FILE = "shelf_life_arrivals.csv"
+CHECKS_FILE = "shelf_life_checks.csv"
+
+ITEM_COLUMNS = ["商品コード", "商品名", "種別", "単品移行先", "有効", "更新日時", "更新者"]
+ARRIVAL_COLUMNS = ["ID", "区分", "取消元ID", "登録日時", "入荷日", "発注番号", "商品コード",
+                   "商品名", "数量", "賞味期限", "有効日数", "判定", "備考", "登録者"]
+CHECK_COLUMNS = ["チェックID", "保存日時", "チェック日", "商品コード", "商品名", "数量",
+                 "賞味期限", "有効月数", "区分", "備考", "登録者"]
+
+KIND_SINGLE = "単品"
+KIND_GIFT = "贈答用"
+KINDS = (KIND_SINGLE, KIND_GIFT)
+
+# ── 入荷時の決まり ─────────────────────────────────────────
+# 「半年以上かどうか」＝ 入荷日の6か月後の同じ日以降が期限なら〇。
+# 旧シートの判定結果31件（184日〇・178日×・177日×・188日〇 など）とすべて一致する。
+ARRIVAL_MIN_MONTHS = 6
+ARRIVAL_OK = "〇"
+ARRIVAL_SHORT = "半年未満です。メーカーに確認。"
+
+# ── 月次チェックの決まり（正本） ─────────────────────────────
+# 有効月数 ＝ 期限の月 − チェックした月（「期限月で見る！日付は不要」）。
+# 各区分: (種別, 有効月数の下限, 上限, 区分名, 依頼先, 依頼の見出し, やること)
+#   下限/上限の None は「制限なし」。どの区分にも当たらなければ ZONE_NONE。
+ZONE_NONE = "-"
+ZONE_TOO_SHORT = "期限が短すぎます（先月のチェック漏れの可能性）"
+ZONE_IN_HOUSE = "社内販売ゾーン"
+ZONE_PUSH = "販売強化ゾーン"
+ZONE_TO_SINGLE = "単品へ移行"
+
+TO_WAN = "ワン"
+TO_MARKE = "マーケ"
+TO_CONSULT = "相談"
+
+ZONE_RULES = [
+    (KIND_SINGLE, None, 0, ZONE_TOO_SHORT, TO_CONSULT, "期限切れ・当月期限",
+     "先月のチェック漏れの可能性。どう扱うか相談する"),
+    (KIND_SINGLE, 1, 1, ZONE_IN_HOUSE, TO_WAN, "社内販売ゾーン/在庫落とし（翌月）",
+     "在庫を落とす依頼をかけ、指定の場所へ移す"),
+    (KIND_SINGLE, 2, 2, ZONE_PUSH, TO_MARKE, "販売強化ゾーン（翌々月）",
+     "マーケに商品コードと数量を伝えて販促を依頼する"),
+    (KIND_GIFT, None, 2, ZONE_TOO_SHORT, TO_CONSULT, "贈答用の期限が短すぎ",
+     "先月のチェック漏れの可能性。どう扱うか相談する"),
+    (KIND_GIFT, 3, 3, ZONE_TO_SINGLE, TO_WAN, "箱から単品移行（翌々々月）",
+     "箱を分解して単品へ移行する依頼をかける（化粧箱はストックしておく）"),
+]
+
+# チェックを保存したあとにやること（Trelloカードのチェックリストから）
+AFTER_CHECK_STEPS = [
+    "依頼文をChatworkで送り、そのあと口頭でワンに在庫修正を頼む",
+    "在庫修正のあと、NEの在庫と実数が合っているか確かめる",
+    "在庫落としが出たときは、在庫定数と発注点を見直してワンに口頭で伝える",
+]
+
+# 既定の対象商品（Driveに shelf_life_items.csv が無いときだけ使う）。
+# 贈答用の単品移行先は商品名の内訳から（例: 幅4cm 4袋・幅8cm 2袋 → 0001-01×4／0001-04×2）。
+DEFAULT_ITEMS = [
+    ("menk0001-01", "ひもかわうどん 幅4cm 1袋（2人前）", KIND_SINGLE, ""),
+    ("menk0001-02", "肉汁うどん 1袋（2人前）", KIND_SINGLE, ""),
+    ("menk0001-03", "冷汁うどん 1袋（2人前）", KIND_SINGLE, ""),
+    ("menk0001-04", "ひもかわうどん 幅8cm 1袋（2人前）", KIND_SINGLE, ""),
+    ("menk0001-05", "きのこ汁うどん 1袋（2人前）", KIND_SINGLE, ""),
+    ("menk0002-01", "【贈答用】ひもかわうどん 幅4cm 4袋・幅8cm 2袋（12人前）", KIND_GIFT,
+     "menk0001-01×4/menk0001-04×2"),
+    ("menk0002-02", "【贈答用】肉汁うどん 6袋（12人前）", KIND_GIFT, "menk0001-02×6"),
+    ("menk0002-03", "【贈答用】冷汁うどん 6袋（12人前）", KIND_GIFT, "menk0001-03×6"),
+    ("menk0002-04", "【贈答用】きのこ汁うどん 6袋（12人前）", KIND_GIFT, "menk0001-05×6"),
+]
+
+
+# ══ 日付 ══════════════════════════════════════════════════
+
+def to_date(v):
+    """'2027/2/10'・'2027-02-10'・date・Timestamp を date に。読めなければ None。"""
+    if v is None:
+        return None
+    try:
+        if pd.isna(v):          # NaT・NaN（NaT は datetime の仲間に見えるので先に弾く）
+            return None
+    except (TypeError, ValueError):
+        pass
+    if isinstance(v, dt.datetime):
+        return v.date()
+    if isinstance(v, dt.date):
+        return v
+    if isinstance(v, pd.Timestamp):
+        return None if pd.isna(v) else v.date()
+    s = str(v).strip()
+    if not s or s.lower() in ("nan", "nat", "none"):
+        return None
+    m = re.match(r"^(\d{4})[/\-.年](\d{1,2})[/\-.月](\d{1,2})", s)
+    if not m:
+        return None
+    try:
+        return dt.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    except ValueError:
+        return None
+
+
+def fmt_date(d):
+    return d.strftime("%Y/%m/%d") if d else ""
+
+
+def add_months(d, n):
+    """n か月後の同じ日（無い日は月末に寄せる）。"""
+    y, m = divmod(d.month - 1 + n, 12)
+    y, m = d.year + y, m + 1
+    for day in (d.day, 30, 29, 28):
+        try:
+            return dt.date(y, m, min(d.day, day))
+        except ValueError:
+            continue
+    raise ValueError(d)
+
+
+def month_diff(check_date, expiry):
+    """期限の月 − チェックした月（日付は見ない）。"""
+    return (expiry.year * 12 + expiry.month) - (check_date.year * 12 + check_date.month)
+
+
+# ══ 判定 ══════════════════════════════════════════════════
+
+def judge_arrival(arrival_date, expiry):
+    """入荷時の判定 → (有効日数, 判定文)。"""
+    days = (expiry - arrival_date).days
+    ok = expiry >= add_months(arrival_date, ARRIVAL_MIN_MONTHS)
+    return days, (ARRIVAL_OK if ok else ARRIVAL_SHORT)
+
+
+def zone_rule(kind, months):
+    """種別と有効月数に当たる規則（無ければ None）。"""
+    for rule in ZONE_RULES:
+        r_kind, lo, hi = rule[0], rule[1], rule[2]
+        if r_kind != kind:
+            continue
+        if lo is not None and months < lo:
+            continue
+        if hi is not None and months > hi:
+            continue
+        return rule
+    return None
+
+
+def zone_for(kind, months):
+    rule = zone_rule(kind, months)
+    return rule[3] if rule else ZONE_NONE
+
+
+def rule_lines():
+    """画面に出す区分の決まり（ZONE_RULES から組み立てる）。"""
+    def span(lo, hi):
+        if lo is None:
+            return f"{hi}か月以内" if hi > 0 else "当月以前"
+        if lo == hi:
+            return {1: "翌月", 2: "翌々月", 3: "翌々々月"}.get(lo, f"{lo}か月後")
+        return f"{lo}〜{hi}か月後"
+    out = []
+    for kind, lo, hi, zone, to, _head, todo in ZONE_RULES:
+        out.append(f"{kind}｜期限が{span(lo, hi)} → **{zone}**（{to}）: {todo}")
+    return out
+
+
+# ══ 対象商品 ═══════════════════════════════════════════════
+
+def default_items_df():
+    return pd.DataFrame([
+        {"商品コード": c, "商品名": n, "種別": k, "単品移行先": s, "有効": "1",
+         "更新日時": "", "更新者": "既定"} for c, n, k, s in DEFAULT_ITEMS],
+        columns=ITEM_COLUMNS)
+
+
+def active_items(items_df):
+    """商品コードごとに最新の行を採り、有効なものだけを返す（並びは商品コード順）。"""
+    if items_df is None or items_df.empty:
+        items_df = default_items_df()
+    df = items_df.copy()
+    for c in ITEM_COLUMNS:
+        if c not in df.columns:
+            df[c] = ""
+    df = df.fillna("")
+    df["_n"] = range(len(df))
+    df = df.sort_values("_n").groupby("商品コード", as_index=False).tail(1)
+    df = df[df["有効"].astype(str).str.strip().isin(["1", "True", "true", "有効"])]
+    return df.drop(columns="_n").sort_values("商品コード").reset_index(drop=True)
+
+
+def parse_split(text):
+    """'menk0001-01×4/menk0001-04×2' → [('menk0001-01', 4), ('menk0001-04', 2)]。"""
+    out = []
+    for part in re.split(r"[/／、,]", str(text or "")):
+        m = re.match(r"^\s*([0-9A-Za-z\-_]+)\s*[×xX*]\s*(\d+)\s*$", part)
+        if m:
+            out.append((m.group(1), int(m.group(2))))
+    return out
+
+
+# ══ 入荷記録 ═══════════════════════════════════════════════
+
+def effective_arrivals(arr_df):
+    """取消されていない「登録」行だけ。"""
+    if arr_df is None or arr_df.empty:
+        return pd.DataFrame(columns=ARRIVAL_COLUMNS)
+    df = arr_df.fillna("")
+    cancelled = set(df.loc[df["区分"] == "取消", "取消元ID"].astype(str))
+    return df[(df["区分"] == "登録") & (~df["ID"].astype(str).isin(cancelled))]
+
+
+def build_arrival_rows(entries, arrival_date, order_no, names, user, now=None):
+    """画面の入力行 → 追記する行。entries: [{商品コード, 数量, 賞味期限}]。
+    入力の誤りは ValueError（どの行が何でダメかを書く）。"""
+    now = now or dt.datetime.now()
+    errors, rows = [], []
+    for i, e in enumerate(entries, 1):
+        code = str(e.get("商品コード") or "").strip()
+        exp = to_date(e.get("賞味期限"))
+        try:
+            qty = int(float(e.get("数量") or 0))
+        except (TypeError, ValueError):
+            qty = 0
+        if not code:
+            errors.append(f"{i}行目: 商品が選ばれていません")
+            continue
+        if qty <= 0:
+            errors.append(f"{i}行目（{code}）: 数量が入っていません")
+            continue
+        if not exp:
+            errors.append(f"{i}行目（{code}）: 賞味期限が入っていません")
+            continue
+        if exp <= arrival_date:
+            errors.append(f"{i}行目（{code}）: 賞味期限 {fmt_date(exp)} が入荷日以前です")
+            continue
+        days, verdict = judge_arrival(arrival_date, exp)
+        rows.append({
+            "ID": f"A{now:%Y%m%d%H%M%S}-{i:02d}", "区分": "登録", "取消元ID": "",
+            "登録日時": now.strftime("%Y-%m-%d %H:%M:%S"), "入荷日": fmt_date(arrival_date),
+            "発注番号": str(order_no or "").strip(), "商品コード": code,
+            "商品名": names.get(code, ""), "数量": qty, "賞味期限": fmt_date(exp),
+            "有効日数": days, "判定": verdict, "備考": str(e.get("備考") or "").strip(),
+            "登録者": user or ""})
+    if errors:
+        raise ValueError("\n".join(errors))
+    return rows
+
+
+def build_cancel_row(arr_df, target_id, reason, user, now=None):
+    now = now or dt.datetime.now()
+    df = arr_df.fillna("")
+    hit = df[(df["ID"].astype(str) == str(target_id)) & (df["区分"] == "登録")]
+    if hit.empty:
+        raise ValueError(f"取り消す入荷記録 {target_id} が見つかりません")
+    if not str(reason or "").strip():
+        raise ValueError("取消の理由を書いてください")
+    src = hit.iloc[0].to_dict()
+    src.update({"ID": f"C{now:%Y%m%d%H%M%S}", "区分": "取消", "取消元ID": str(target_id),
+                "登録日時": now.strftime("%Y-%m-%d %H:%M:%S"),
+                "備考": str(reason).strip(), "登録者": user or ""})
+    return src
+
+
+# ══ 月次チェック ═══════════════════════════════════════════
+
+def latest_check(checks_df):
+    """最新のチェック1回分（チェックIDが最大）。無ければ空のDataFrame。"""
+    if checks_df is None or checks_df.empty:
+        return pd.DataFrame(columns=CHECK_COLUMNS)
+    df = checks_df.fillna("")
+    last = sorted(df["チェックID"].astype(str).unique())[-1]
+    return df[df["チェックID"].astype(str) == last]
+
+
+def expected_lots(checks_df, arr_df):
+    """今回数えるロットの見込み ＝ 前回チェックで残っていた数 ＋ そのあと登録された入荷。
+
+    前回から今回までに出荷された数は分からないので、数量は「最大でこれだけあるはず」の目安。
+    戻り値: [{商品コード, 賞味期限(date), 見込み, 出どころ}]（商品コード→期限の順）
+    """
+    last = latest_check(checks_df)
+    since = ""
+    lots = {}
+    for _, r in last.iterrows():
+        since = max(since, str(r["保存日時"]))
+        exp = to_date(r["賞味期限"])
+        try:
+            qty = int(float(r["数量"] or 0))
+        except (TypeError, ValueError):
+            qty = 0
+        if exp and qty > 0:
+            key = (str(r["商品コード"]), exp)
+            lots.setdefault(key, {"見込み": 0, "出どころ": set()})
+            lots[key]["見込み"] += qty
+            lots[key]["出どころ"].add("前回の残り")
+    for _, r in effective_arrivals(arr_df).iterrows():
+        if since and str(r["登録日時"]) <= since:
+            continue
+        exp = to_date(r["賞味期限"])
+        if not exp:
+            continue
+        key = (str(r["商品コード"]), exp)
+        lots.setdefault(key, {"見込み": 0, "出どころ": set()})
+        lots[key]["見込み"] += int(float(r["数量"] or 0))
+        lots[key]["出どころ"].add(f"入荷 {r['入荷日']}")
+    return [{"商品コード": k[0], "賞味期限": k[1], "見込み": v["見込み"],
+             "出どころ": "・".join(sorted(v["出どころ"]))}
+            for k, v in sorted(lots.items())]
+
+
+def judge_check_rows(rows, kinds, check_date):
+    """rows: [{商品コード, 数量, 賞味期限}] → 判定を足した行（数量0・期限なしも残す）。"""
+    out = []
+    for r in rows:
+        code = str(r.get("商品コード") or "").strip()
+        exp = to_date(r.get("賞味期限"))
+        try:
+            qty = int(float(r.get("数量") or 0))
+        except (TypeError, ValueError):
+            qty = 0
+        months = month_diff(check_date, exp) if exp else None
+        kind = kinds.get(code, "")
+        zone = zone_for(kind, months) if (exp and kind) else ZONE_NONE
+        if qty <= 0:
+            zone = ZONE_NONE
+        out.append({"商品コード": code, "数量": qty, "賞味期限": exp,
+                    "有効日数": (exp - check_date).days if exp else None,
+                    "有効月数": months, "区分": zone, "備考": str(r.get("備考") or "")})
+    return out
+
+
+def _agg(judged, zone):
+    acc = {}
+    for r in judged:
+        if r["区分"] == zone and r["数量"] > 0:
+            acc[r["商品コード"]] = acc.get(r["商品コード"], 0) + r["数量"]
+    return sorted(acc.items())
+
+
+def _rule_head(zone):
+    for rule in ZONE_RULES:
+        if rule[3] == zone:
+            return rule[5]
+    return zone
+
+
+def messages(judged, splits):
+    """依頼文（Chatworkの定型文どおり）→ {"ワン": 文, "マーケ": 文, "相談": [行]}。
+    splits: 贈答用の商品コード → 単品移行先の文字列。該当が無い見出しは「なし」と書く。"""
+    to_single = _agg(judged, ZONE_TO_SINGLE)
+    in_house = _agg(judged, ZONE_IN_HOUSE)
+    push = _agg(judged, ZONE_PUSH)
+
+    wan = ["【月次】賞味期限チェック", "", "在庫修正お願いいたします。", "",
+           f"★{_rule_head(ZONE_TO_SINGLE)}"]
+    if to_single:
+        for code, qty in to_single:
+            wan.append(f"{code}×{qty}")
+            parts = parse_split(splits.get(code, ""))
+            if parts:
+                wan.append("→" + "/".join(f"{c}×{n * qty}" for c, n in parts))
+            else:
+                wan.append("→（単品移行先が未設定です。対象商品の設定に書いてください）")
+    else:
+        wan.append("なし")
+    wan += ["", f"★{_rule_head(ZONE_IN_HOUSE)}"]
+    wan += [f"{c}×{q}" for c, q in in_house] or ["なし"]
+
+    marke = ["【月次】賞味期限チェック", "", f"★{_rule_head(ZONE_PUSH)}"]
+    marke += [f"{c}×{q}" for c, q in push] or ["なし"]
+
+    consult = [f"{r['商品コード']}×{r['数量']}（期限 {fmt_date(r['賞味期限'])}）"
+               for r in judged if r["区分"] == ZONE_TOO_SHORT and r["数量"] > 0]
+    return {TO_WAN: "\n".join(wan), TO_MARKE: "\n".join(marke), TO_CONSULT: consult,
+            "要依頼": bool(to_single or in_house), "要販促": bool(push)}
+
+
+def build_check_rows(judged, check_date, names, user, now=None):
+    now = now or dt.datetime.now()
+    cid = f"K{now:%Y%m%d%H%M%S}"
+    rows = []
+    for r in judged:
+        if not r["商品コード"] or not r["賞味期限"]:
+            continue
+        rows.append({"チェックID": cid, "保存日時": now.strftime("%Y-%m-%d %H:%M:%S"),
+                     "チェック日": fmt_date(check_date), "商品コード": r["商品コード"],
+                     "商品名": names.get(r["商品コード"], ""), "数量": r["数量"],
+                     "賞味期限": fmt_date(r["賞味期限"]), "有効月数": r["有効月数"],
+                     "区分": r["区分"], "備考": r["備考"], "登録者": user or ""})
+    if not rows:
+        raise ValueError("保存する行がありません（商品と賞味期限が入った行が1つも無い）")
+    return rows
+
+
+# ══ 旧「賞味期限管理」シートからの取込（1回だけ） ═══════════════════
+# 区分は旧シートの値ではなく今の決まりで付け直し、食い違ったら備考に旧シートの区分を残す。
+# 2026-12-15 の確認: 入荷31件・チェック100行（11回分）で、判定・区分とも旧シートと全件一致。
+
+OLD_SHEET_TABS = ("入荷チェック", "賞味期限チェック")
+
+
+IMPORTER = "旧シート取込"
+
+
+def _code(text):
+    return str(text or "").strip().split(" ")[0]
+
+
+def arrivals_from(df):
+    rows = []
+    for i, r in df.iterrows():
+        code, d, exp = _code(r.get("商品")), to_date(r.get("入荷日")), to_date(r.get("賞味期限"))
+        if not code or not d or not exp:
+            continue
+        days, verdict = judge_arrival(d, exp)
+        order = str(r.get("発注番号") or "").strip()
+        rows.append({"ID": f"A-import-{i:04d}", "区分": "登録", "取消元ID": "",
+                     "登録日時": f"{d:%Y-%m-%d} 00:00:00", "入荷日": fmt_date(d),
+                     "発注番号": "" if order.lower().startswith("x") else order,
+                     "商品コード": code, "商品名": "", "数量": int(float(r.get("数量") or 0)),
+                     "賞味期限": fmt_date(exp), "有効日数": days, "判定": verdict,
+                     "備考": str(r.get("備考") or "").strip(), "登録者": IMPORTER})
+    return rows
+
+
+def checks_from(df, kinds):
+    rows = []
+    for _, r in df.iterrows():
+        code, d, exp = _code(r.get("商品")), to_date(r.get("チェック日")), to_date(r.get("期限"))
+        if not code or not d or not exp:
+            continue
+        qty = int(float(r.get("数量") or 0))
+        months = month_diff(d, exp)
+        zone = zone_for(kinds.get(code, ""), months)
+        old = [str(r.get(c) or "").strip() for c in df.columns
+               if "チェック" in str(c) and str(c) != "チェック日"]
+        old = next((o for o in old if o and o not in ("-", "\\-")), ZONE_NONE)
+        note = str(r.get("備考") or "").strip()
+        if not old.startswith(zone[:4]) and not (old == "-" and zone == ZONE_NONE):
+            note = (note + " " if note else "") + f"旧シートの区分: {old}"
+        rows.append({"チェックID": f"K{d:%Y%m%d}235900", "保存日時": f"{d:%Y-%m-%d} 23:59:00",
+                     "チェック日": fmt_date(d), "商品コード": code, "商品名": "",
+                     "数量": qty, "賞味期限": fmt_date(exp), "有効月数": months, "区分": zone,
+                     "備考": note, "登録者": IMPORTER})
+    return rows
+
+
+
+def old_sheet_csv_url(sheet_url, tab):
+    """スプレッドシートのURL → タブをCSVで読むURL（リンクを知っていれば読める共有のときだけ使える）。"""
+    import urllib.parse
+    m = re.search(r"/spreadsheets/d/([A-Za-z0-9_-]+)", str(sheet_url))
+    if not m:
+        raise ValueError("スプレッドシートのURLではありません")
+    return (f"https://docs.google.com/spreadsheets/d/{m.group(1)}/gviz/tq?tqx=out:csv&sheet="
+            + urllib.parse.quote(tab))
+
+
+def import_rows(arrivals_df, checks_df):
+    kinds = {c: k for c, _n, k, _s in DEFAULT_ITEMS}
+    return arrivals_from(arrivals_df.fillna("")), checks_from(checks_df.fillna(""), kinds)
+
+
+# ══ 保存先（Drive） ═════════════════════════════════════════
+
+def read_csv(store, name, columns):
+    """store.read(name) → bytes or None（ファイルが無い）。読めないときは例外のまま上げる。"""
+    data = store.read(name)
+    if data is None:
+        return pd.DataFrame(columns=columns)
+    df = pd.read_csv(io.BytesIO(data), dtype=str, encoding="utf-8-sig").fillna("")
+    for c in columns:
+        if c not in df.columns:
+            df[c] = ""
+    return df
+
+
+def append_rows(store, name, columns, rows):
+    """既存の行は一切変えずに末尾へ足す（読み直してから書くので、先に足された行も消さない）。"""
+    cur = read_csv(store, name, columns)
+    add = pd.DataFrame(rows).astype(str)
+    order = list(columns) + [c for c in cur.columns if c not in columns]
+    out = pd.concat([cur, add], ignore_index=True).reindex(columns=order).fillna("")
+    if len(out) < len(cur) + len(rows):   # 念のため: 追記で行が減ることは無い
+        raise RuntimeError(f"{name}: 追記後の行数が合いません")
+    store.write(name, out.to_csv(index=False).encode("utf-8-sig"))
+    return len(rows)
+
+
+class DriveStore:
+    """商品マスタと同じDriveフォルダにCSVを置く。"""
+
+    def __init__(self, folder_id):
+        self.folder_id = folder_id
+
+    def read(self, name):
+        from lib.invoice import drive_master
+        f = drive_master.find_file(name, self.folder_id)
+        if not f:
+            return None
+        return drive_master.download_bytes(f["id"])
+
+    def write(self, name, data):
+        from lib.invoice import drive_master
+        drive_master.upload_or_replace(data, name, self.folder_id, mimetype="text/csv")
