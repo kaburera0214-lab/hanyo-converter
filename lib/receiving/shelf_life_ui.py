@@ -239,6 +239,41 @@ def _on_scan(items, jan_lookup):
                                                    "数量と賞味期限を入れてください。")
 
 
+def _load_placeorder(order_no, items):
+    """発注明細を読んで入力行に足す（NE API 1回）。"""
+    try:
+        res = _ne_call(sl.PLACEORDER_ROW_EP, sl.placeorder_params(order_no))
+    except ValueError as e:
+        st.session_state["_sl_po_msg"] = ("error", str(e))
+        return
+    except Exception as e:  # noqa: BLE001
+        st.session_state["_sl_po_msg"] = ("error", f"NEの発注明細を読めませんでした: {e}")
+        return
+    ne_rows = res.get("data") or []
+    if not ne_rows:
+        st.session_state["_sl_po_msg"] = ("warning", f"発注番号 {order_no} の明細がNEにありません。番号を確かめてください。")
+        return
+    rows, other = sl.rows_from_placeorder(ne_rows, set(items))
+    if not rows:
+        st.session_state["_sl_po_msg"] = (
+            "warning", f"発注番号 {order_no} に賞味期限を管理する商品はありません（{len(other)}商品は対象外）。")
+        return
+    df = st.session_state.get(_REG_EDITED, st.session_state.get(_REG, _empty_reg()))
+    have = {_code_of(x) for x in df["商品"].dropna()} if len(df) else set()
+    add = [r for r in rows if r["商品コード"] not in have]
+    df = pd.concat([df, pd.DataFrame([{"商品": _label(r["商品コード"], items), "数量": r["数量"],
+                                       "賞味期限": pd.NaT, "備考": ""} for r in add])],
+                   ignore_index=True).astype({"数量": "Int64"})
+    st.session_state[_REG] = df
+    st.session_state.pop(_REG_EDITED, None)
+    st.session_state[_REG_VER] = st.session_state.get(_REG_VER, 0) + 1
+    note = f"発注番号 {order_no} から{len(add)}商品を並べました。数量は発注数です。届いた数と違えば直し、賞味期限を入れてください。"
+    if other:
+        note += f"（賞味期限の対象外 {len(other)}商品は除外）"
+    st.session_state["_sl_po_msg"] = ("success", note)
+    st.rerun()
+
+
 def render_arrival(folder_id, ne_df, jan_lookup):
     store = _store(folder_id)
     items = _items(store, ne_df)
@@ -249,9 +284,15 @@ def render_arrival(folder_id, ne_df, jan_lookup):
             f"足りなければ「{sl.ARRIVAL_SHORT}」と出るので、メーカーに確認してください。"
             "先入れ先出しできるよう、期限の近いものを手前に置いてください。")
 
-    c1, c2 = st.columns(2)
+    c1, c2, c3 = st.columns([2, 2, 1.4], vertical_alignment="bottom")
     arrival = c1.date_input("入荷日", value=dt.date.today(), key="sl_arrival_date")
     order_no = c2.text_input("発注番号", key="sl_order_no", placeholder="例: 8172")
+    if c3.button("📥 発注から読み込む", key="sl_po_btn", disabled=not str(order_no).strip(),
+                 help="NEの発注明細から、この発注の賞味期限商品と発注数を並べます"):
+        _load_placeorder(order_no, items)
+    msg_po = st.session_state.pop("_sl_po_msg", None)
+    if msg_po:
+        getattr(st, msg_po[0])(msg_po[1])
 
     st.text_input("JANをスキャン（1回で1行増えます）", key="sl_scan",
                   on_change=_on_scan, args=(items, jan_lookup))

@@ -230,3 +230,26 @@ def test_default_gift_items_have_split():
     for code, _n, kind, split in sl.DEFAULT_ITEMS:
         if kind == sl.KIND_GIFT:
             assert sl.parse_split(split), code
+
+
+# ── 発注番号から入力行を作る（NEの発注明細を読むだけ） ──
+def test_rows_from_placeorder_filters_targets_and_cancel():
+    ne = [
+        {"place_order_row_goods_id": "menk0001-01", "place_order_row_place_quantity": "10",
+         "place_order_row_cancel_flag": "0"},
+        {"place_order_row_goods_id": "menk0001-01", "place_order_row_place_quantity": "2",
+         "place_order_row_cancel_flag": "0"},
+        {"place_order_row_goods_id": "menk0002-02", "place_order_row_place_quantity": "1",
+         "place_order_row_cancel_flag": "1"},                      # キャンセルは使わない
+        {"place_order_row_goods_id": "toyx0001", "place_order_row_place_quantity": "5",
+         "place_order_row_cancel_flag": "0"},                      # 対象外
+    ]
+    rows, other = sl.rows_from_placeorder(ne, {"menk0001-01", "menk0002-02"})
+    assert rows == [{"商品コード": "menk0001-01", "数量": 12}]
+    assert other == ["toyx0001"]
+
+
+def test_placeorder_params_requires_digits():
+    assert sl.placeorder_params(" 8172 ")["place_order_row_place_order_id-eq"] == "8172"
+    with pytest.raises(ValueError):
+        sl.placeorder_params("abc")

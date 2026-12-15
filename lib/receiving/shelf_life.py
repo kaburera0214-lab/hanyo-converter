@@ -276,6 +276,41 @@ def build_arrival_rows(entries, arrival_date, order_no, names, user, now=None):
     return rows
 
 
+# ── 発注番号から入力行を作る（NEの発注明細を読むだけ。仕入伝票はAPIで起票できない＝NEで人が行う） ──
+# NE APIの発注・仕入系は検索と件数だけ（developer.next-engine.com/api 2026-12-15 確認）。
+PLACEORDER_ROW_EP = "api_v1_placeorder_row/search"
+PLACEORDER_FIELDS = ["place_order_row_place_order_id", "place_order_row_goods_id",
+                     "place_order_row_goods_name", "place_order_row_place_quantity",
+                     "place_order_row_supply_quantity", "place_order_row_cancel_flag"]
+
+
+def placeorder_params(order_no):
+    no = str(order_no or "").strip()
+    if not no.isdigit():
+        raise ValueError("発注番号は数字で入れてください")
+    return {"fields": ",".join(PLACEORDER_FIELDS), "place_order_row_place_order_id-eq": no,
+            "limit": "1000"}
+
+
+def rows_from_placeorder(ne_rows, target_codes):
+    """発注明細 → (入力行 [{商品コード, 数量}], 対象外の商品 [文])。
+    キャンセルした明細は使わない。同じ商品は数量を合算。数量は発注数（届いた数と違えば画面で直す）。"""
+    qty, other = {}, []
+    for r in ne_rows or []:
+        if str(r.get("place_order_row_cancel_flag") or "") == "1":
+            continue
+        code = str(r.get("place_order_row_goods_id") or "").strip()
+        try:
+            n = int(float(r.get("place_order_row_place_quantity") or 0))
+        except (TypeError, ValueError):
+            n = 0
+        if code in target_codes:
+            qty[code] = qty.get(code, 0) + n
+        elif code:
+            other.append(code)
+    return [{"商品コード": c, "数量": n} for c, n in sorted(qty.items()) if n > 0], sorted(set(other))
+
+
 def build_cancel_row(arr_df, target_id, reason, user, now=None):
     now = now or dt.datetime.now()
     df = arr_df.fillna("")
