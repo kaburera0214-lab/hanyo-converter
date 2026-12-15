@@ -345,6 +345,114 @@ def _recent_arrivals(store, items):
                 st.rerun()
 
 
+# ══ NEの在庫調整（月次チェックの結果から） ══════════════════════════
+
+_DRY = "_sl_dry"          # NEの在庫を確かめた結果 {"key": 動きの中身, "result": ...}
+_DONE = "_sl_chk_done"
+
+
+def _ne_call(endpoint, params=None):
+    from lib.ne_api import client as ne_client
+    return ne_client.call(endpoint, params)
+
+
+def _moves_key(moves, check_date):
+    return (sl.fmt_date(check_date),) + tuple((m["code"], m["delta"]) for m in moves)
+
+
+def _stock_section(store, items, judged, check_date, plan):
+    from lib.ne_api import stock
+    moves = plan["moves"]
+    st.markdown("#### NEの在庫の動き")
+    if plan["errors"]:
+        for e in plan["errors"]:
+            st.error(e)
+    if moves:
+        st.caption("このツールがNEの在庫数を直します（人への依頼は要りません）。"
+                   "まず「NEの今の在庫を確かめる」で、動かしたあとの数を確認してください。")
+    else:
+        st.caption("今月はNEの在庫を動かすものはありません。")
+
+    key = _moves_key(moves, check_date)
+    dry = st.session_state.get(_DRY)
+    dry = dry if (dry and dry["key"] == key) else None
+    before = (dry or {}).get("result", {}).get("before") or {}
+    _table([{"商品": _label(m["code"], items), "動き": f"{m['delta']:+d}", "内訳": m["内訳"],
+             "NE在庫": (f"{before[m['code']]['stock_quantity']} → "
+                       f"{int(before[m['code']]['stock_quantity']) + m['delta']}"
+                       f"（フリー {before[m['code']]['stock_free_quantity']}）")
+             if m["code"] in before else "未確認"} for m in moves],
+           [("商品", "商品", "36%"), ("動き", "動き", "8%"), ("内訳", "内訳", "30%"),
+            ("NE在庫", "NE在庫（今→後）", "26%")]) if moves else None
+
+    if moves and not plan["errors"]:
+        if st.button("🔍 NEの今の在庫を確かめる（まだ何も変えません）", key="sl_dry_btn"):
+            try:
+                res = stock.adjust(_ne_call, moves, sl.stock_reason(check_date), dry_run=True,
+                                   max_delta=sl.STOCK_MAX_DELTA)
+            except Exception as e:  # noqa: BLE001
+                st.error(f"NEを読めませんでした: {e}")
+            else:
+                st.session_state[_DRY] = {"key": key, "result": res}
+                st.rerun()
+        if dry and not dry["result"].get("ok"):
+            r = dry["result"]
+            st.error(f"⛔ このままではNEに送れません: {r.get('detail')}（{'、'.join(r.get('codes') or [])}）。"
+                     "フリー在庫が足りないときは、受注に引き当たっている分があります。数え直すか相談してください。")
+
+    can_apply = (not moves) or (dry is not None and dry["result"].get("ok") and not plan["errors"])
+    label = "💾 記録してNEの在庫に反映する" if moves else "💾 このチェック結果を記録する"
+    if st.button(label, type="primary", key="sl_chk_save", disabled=not (judged and can_apply)):
+        names = {c: v["商品名"] for c, v in items.items()}
+        try:
+            out = sl.build_check_rows(judged, check_date, names, _user())
+            _append(store, sl.CHECKS_FILE, sl.CHECK_COLUMNS, out)
+        except Exception as e:  # noqa: BLE001
+            st.error(f"⛔ 記録できませんでした。入力はそのまま残っています。NEにも送っていません。（{e}）")
+            return
+        result = None
+        if moves:
+            reason = sl.stock_reason(check_date)
+            items_ne = [{"code": m["code"], "delta": m["delta"],
+                         "expect": int(before[m["code"]]["stock_quantity"])} for m in moves]
+            with st.spinner("NEに反映しています（1〜2分かかることがあります）…"):
+                try:
+                    result = stock.adjust(_ne_call, items_ne, reason, interval=5, tries=24,
+                                          first_wait=3, max_delta=sl.STOCK_MAX_DELTA)
+                except Exception as e:  # noqa: BLE001
+                    result = {"ok": False, "error": f"通信エラー: {e}"}
+            try:
+                _append(store, sl.ADJUST_FILE, sl.ADJUST_COLUMNS,
+                        sl.adjust_log_rows(result, moves, out[0]["チェックID"], reason, _user()))
+            except Exception as e:  # noqa: BLE001
+                st.error(f"NEの在庫調整の記録をDriveに残せませんでした（NEの入出庫履歴には残っています）: {e}")
+        st.session_state[_DONE] = {"n": len(out), "result": result, "promo": plan["promo"]}
+        st.session_state.pop(_DRY, None)
+        st.session_state.pop(_CHK, None)
+        st.session_state[_CHK_VER] = st.session_state.get(_CHK_VER, 0) + 1
+        st.rerun()
+
+    done = st.session_state.pop(_DONE, None)
+    if done:
+        st.success(f"{done['n']}ロットを記録しました。次回はこの数が「見込み」に並びます。")
+        res = done["result"]
+        if res is not None:
+            if res.get("ok"):
+                st.success("NEの在庫に反映しました: " + "、".join(
+                    f"{r['code']} {r['before']}→{r['after']}" for r in res["results"]))
+            else:
+                st.error("⛔ NEの在庫に反映できなかったものがあります: "
+                         + (res.get("detail") or res.get("error") or "")
+                         + "　" + "、".join(f"{r['code']} {r['before']}→{r['after']}（{r['delta']:+d}の予定）"
+                                           for r in res.get("results") or [] if not r.get("ok"))
+                         + "　NEの入出庫履歴を確かめてください。")
+        st.markdown("**このあとやること**")
+        st.markdown("- 社内販売ゾーン・単品移行の商品を棚から移す（化粧箱はストック）")
+        if done["promo"]:
+            st.markdown("- 販売強化ゾーン: " + "、".join(f"{c}×{q}" for c, q in done["promo"]))
+        st.markdown("- 在庫落としが出たときは、在庫定数と発注点を見直す")
+
+
 # ══ 賞味期限チェック（月次） ════════════════════════════════════
 
 _CHK = "_sl_chk_rows"
@@ -422,39 +530,13 @@ def render_check(folder_id, ne_df):
            [("商品", "商品", "40%"), ("数量", "数量", "8%"), ("賞味期限", "賞味期限", "14%"),
             ("有効月数", "有効月数", "10%"), ("区分", "区分", "28%")], color_col="区分")
 
-    msgs = sl.messages(judged, {c: v["単品移行先"] for c, v in items.items()})
-    if msgs[sl.TO_CONSULT]:
-        st.error("🔴 期限が短すぎるもの（先月のチェック漏れの可能性）。扱いを相談してください: "
-                 + "、".join(msgs[sl.TO_CONSULT]))
-    st.markdown("#### Chatworkに送る依頼文（右上のボタンでコピー）")
-    c1, c2 = st.columns(2)
-    with c1:
-        st.markdown(f"**{sl.TO_WAN}さん宛（在庫修正）**"
-                    + ("" if msgs["要依頼"] else "　— 今月は依頼なし"))
-        st.code(msgs[sl.TO_WAN], language=None)
-    with c2:
-        st.markdown(f"**{sl.TO_MARKE}宛（販促）**"
-                    + ("" if msgs["要販促"] else "　— 今月は依頼なし"))
-        st.code(msgs[sl.TO_MARKE], language=None)
-
-    if st.button("💾 このチェック結果を記録する", type="primary", key="sl_chk_save",
-                 disabled=not judged):
-        names = {c: v["商品名"] for c, v in items.items()}
-        try:
-            out = sl.build_check_rows(judged, check_date, names, _user())
-            _append(store, sl.CHECKS_FILE, sl.CHECK_COLUMNS, out)
-        except Exception as e:  # noqa: BLE001
-            st.error(f"⛔ 記録できませんでした。入力はそのまま残っています。（{e}）")
-        else:
-            st.session_state["_sl_chk_done"] = len(out)
-            st.session_state.pop(_CHK, None)
-            st.session_state[_CHK_VER] = st.session_state.get(_CHK_VER, 0) + 1
-            st.rerun()
-    done = st.session_state.pop("_sl_chk_done", None)
-    if done:
-        st.success(f"{done}ロットを記録しました。次回はこの数が「見込み」に並びます。")
-        st.markdown("**このあとやること**")
-        for s in sl.AFTER_CHECK_STEPS:
-            st.markdown(f"- {s}")
+    plan = sl.stock_moves(judged, {c: v["単品移行先"] for c, v in items.items()})
+    if plan["consult"]:
+        st.error("🔴 期限が短すぎるもの（先月のチェック漏れの可能性）。在庫は動かさないので、扱いを相談してください: "
+                 + "、".join(plan["consult"]))
+    if plan["promo"]:
+        st.warning("🟡 販売強化ゾーン（在庫はそのまま・販促の対象）: "
+                   + "、".join(f"{c}×{q}" for c, q in plan["promo"]))
+    _stock_section(store, items, judged, check_date, plan)
 
     _items_admin(store, items)

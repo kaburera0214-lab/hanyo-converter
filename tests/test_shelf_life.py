@@ -75,40 +75,85 @@ def test_rule_text_is_built_from_rules():
         assert rule[3] in line and rule[0] in line and rule[4] in line
 
 
-def test_every_rule_zone_appears_in_some_message_or_consult():
-    """区分を足したのに依頼文のどこにも出ない、を防ぐ。"""
+def test_every_rule_zone_is_handled_by_stock_moves():
+    """区分を足したのに、在庫の動き・販促・相談のどれにも出ない、を防ぐ。"""
     handled = {sl.ZONE_TO_SINGLE, sl.ZONE_IN_HOUSE, sl.ZONE_PUSH, sl.ZONE_TOO_SHORT}
     assert {r[3] for r in sl.ZONE_RULES} <= handled
+    assert {r[4] for r in sl.ZONE_RULES} == {sl.DO_STOCK, sl.DO_PROMO, sl.DO_CONSULT}
 
 
-# ── 依頼文（Trelloの定型文どおり） ──
-def test_messages_follow_trello_format():
+KINDS = {"menk0002-01": "贈答用", "menk0001-05": "単品", "menk0001-03": "単品",
+         "menk0001-01": "単品", "menk0001-04": "単品"}
+SPLITS = {"menk0002-01": "menk0001-01×4/menk0001-04×2"}
+
+
+# ── 区分 → NEの在庫の動き（人への依頼はしない） ──
+def test_stock_moves_split_in_house_and_promo():
     judged = sl.judge_check_rows([
-        {"商品コード": "menk0002-01", "数量": 1, "賞味期限": "2026/05/20"},
-        {"商品コード": "menk0001-05", "数量": 9, "賞味期限": "2026/03/10"},
-        {"商品コード": "menk0001-03", "数量": 6, "賞味期限": "2026/04/25"},
+        {"商品コード": "menk0002-01", "数量": 1, "賞味期限": "2026/05/20"},   # 単品へ移行
+        {"商品コード": "menk0001-05", "数量": 9, "賞味期限": "2026/03/10"},   # 社内販売
+        {"商品コード": "menk0001-01", "数量": 2, "賞味期限": "2026/03/01"},   # 社内販売（移行の＋と相殺）
+        {"商品コード": "menk0001-03", "数量": 6, "賞味期限": "2026/04/25"},   # 販売強化
         {"商品コード": "menk0001-03", "数量": 2, "賞味期限": "2026/04/05"},
-        {"商品コード": "menk0001-01", "数量": 0, "賞味期限": "2026/03/10"},   # 0は依頼しない
-    ], {"menk0002-01": "贈答用", "menk0001-05": "単品", "menk0001-03": "単品",
-        "menk0001-01": "単品"}, D(2026, 2, 6))
-    m = sl.messages(judged, {"menk0002-01": "menk0001-01×4/menk0001-04×2"})
-    assert "menk0002-01×1\n→menk0001-01×4/menk0001-04×2" in m["ワン"]
-    assert "★社内販売ゾーン/在庫落とし（翌月）\nmenk0001-05×9" in m["ワン"]
-    assert "menk0001-01" not in m["ワン"].split("在庫落とし")[1]
-    assert "★販売強化ゾーン（翌々月）\nmenk0001-03×8" in m["マーケ"]   # 同じ商品は合算
-    assert m["要依頼"] and m["要販促"]
+        {"商品コード": "menk0001-04", "数量": 0, "賞味期限": "2026/03/10"},   # 0は動かさない
+    ], KINDS, D(2026, 2, 6))
+    plan = sl.stock_moves(judged, SPLITS)
+    got = {m["code"]: m["delta"] for m in plan["moves"]}
+    assert got == {"menk0002-01": -1, "menk0001-01": 4 - 2, "menk0001-04": 2, "menk0001-05": -9}
+    assert plan["promo"] == [("menk0001-03", 8)]        # 販促は在庫を動かさない
+    assert not plan["errors"] and not plan["consult"]
 
 
-def test_messages_say_nashi_when_empty():
-    m = sl.messages([], {})
-    assert "なし" in m["ワン"] and "なし" in m["マーケ"]
-    assert not m["要依頼"] and not m["要販促"]
-
-
-def test_split_multiplied_by_box_count():
-    judged = [{"商品コード": "menk0002-02", "数量": 2, "賞味期限": D(2026, 5, 1),
+def test_stock_moves_without_split_is_error_not_silent():
+    judged = [{"商品コード": "menk0002-09", "数量": 1, "賞味期限": D(2026, 5, 1),
                "有効日数": 0, "有効月数": 3, "区分": sl.ZONE_TO_SINGLE, "備考": ""}]
-    assert "→menk0001-02×12" in sl.messages(judged, {"menk0002-02": "menk0001-02×6"})["ワン"]
+    plan = sl.stock_moves(judged, {})
+    assert plan["errors"] and not plan["moves"]
+
+
+def test_stock_moves_too_short_is_consult_only():
+    judged = sl.judge_check_rows([{"商品コード": "menk0001-05", "数量": 3, "賞味期限": "2026/02/20"}],
+                                 KINDS, D(2026, 2, 6))
+    plan = sl.stock_moves(judged, SPLITS)
+    assert not plan["moves"] and plan["consult"]
+
+
+def test_stock_moves_too_large_is_error():
+    judged = [{"商品コード": "menk0001-05", "数量": sl.STOCK_MAX_DELTA + 1, "賞味期限": D(2026, 3, 1),
+               "有効日数": 0, "有効月数": 1, "区分": sl.ZONE_IN_HOUSE, "備考": ""}]
+    assert sl.stock_moves(judged, SPLITS)["errors"]
+
+
+def test_stock_reason_fits_ne_limit():
+    assert len(sl.stock_reason(D(2026, 12, 1))) <= 50
+
+
+def test_adjust_log_rows_record_failure_too():
+    moves = [{"code": "menk0001-05", "delta": -9, "内訳": "社内販売へ 9"}]
+    rows = sl.adjust_log_rows({"ok": False, "error": "short",
+                               "before": {"menk0001-05": {"stock_quantity": "5"}}},
+                              moves, "K1", "r", "t")
+    assert rows[0]["結果"].startswith("送っていない") and rows[0]["NE在庫_前"] == "5"
+    ok = sl.adjust_log_rows({"ok": True, "que_id": "9", "results": [
+        {"code": "menk0001-05", "delta": -9, "before": 12, "after": 3, "ok": True}]}, moves, "K1", "r", "t")
+    assert ok[0]["結果"] == "反映済み" and ok[0]["NE在庫_後"] == 3
+
+
+def test_ne_adjust_used_by_shelf_life_has_safety_checks():
+    """月次チェックから呼ぶ在庫調整も、確かめた数と違えば送らない（二重に減らさない）。"""
+    from lib.ne_api import stock
+
+    sent = []
+
+    def call(ep, params=None):
+        if ep == stock.SEARCH_EP:
+            return {"data": [{"goods_id": "menk0001-05", "stock_quantity": "12",
+                              "stock_free_quantity": "12"}]}
+        sent.append(ep)
+        return {}
+    items = [{"code": "menk0001-05", "delta": -9, "expect": 11}]
+    out = stock.adjust(call, items, "r", sleep=lambda s: None, max_delta=sl.STOCK_MAX_DELTA)
+    assert out["error"] == "moved" and not sent
 
 
 # ── 入荷記録：追記だけ・取消も行を足す ──

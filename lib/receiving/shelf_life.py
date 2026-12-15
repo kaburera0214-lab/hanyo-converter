@@ -9,6 +9,8 @@
   - 月初（1日〜5日）: 棚の全ロットの期限を「賞味期限チェック」に書き、期限月で区分を決め、
     Chatworkの定型文でワン（在庫修正）とマーケ（販促）に依頼する
     出典: 【月次】賞味期限チェック（バックオフィスチームのボード）
+  - 2026-12-15〜 このツールに置き換え。在庫の修正は人に依頼せず、ツールがNE APIで直す
+    （単品移行・在庫落とし。lib/ne_api/stock.py の安全装置つき）
 
 **区分の決まりは ZONE_RULES がこのツールの正本。** 画面の案内文・依頼文はここから組み立てる
 （tests/test_shelf_life.py で決まりと文言のズレを検出する）。決まりを変えたらここだけ直す。
@@ -17,6 +19,7 @@
   - shelf_life_items.csv    … 対象商品（行を足していき、商品コードごとに最新行が有効）
   - shelf_life_arrivals.csv … 入荷記録（取消も「取消」の行を足す。元の行は消さない）
   - shelf_life_checks.csv   … 月次チェック（やり直しは新しいチェックIDで足す。最新が有効）
+  - shelf_life_stock_adjust.csv … 月次チェックでNEの在庫を動かした記録（前後の在庫数つき）
 Driveから読めなかったときは空として扱わずエラーにする（「記録が無い」と「読めない」を混ぜない）。
 """
 import datetime as dt
@@ -28,12 +31,16 @@ import pandas as pd
 ITEMS_FILE = "shelf_life_items.csv"
 ARRIVALS_FILE = "shelf_life_arrivals.csv"
 CHECKS_FILE = "shelf_life_checks.csv"
+ADJUST_FILE = "shelf_life_stock_adjust.csv"
 
 ITEM_COLUMNS = ["商品コード", "商品名", "種別", "単品移行先", "有効", "更新日時", "更新者"]
 ARRIVAL_COLUMNS = ["ID", "区分", "取消元ID", "登録日時", "入荷日", "発注番号", "商品コード",
                    "商品名", "数量", "賞味期限", "有効日数", "判定", "備考", "登録者"]
 CHECK_COLUMNS = ["チェックID", "保存日時", "チェック日", "商品コード", "商品名", "数量",
                  "賞味期限", "有効月数", "区分", "備考", "登録者"]
+
+ADJUST_COLUMNS = ["実行日時", "チェックID", "商品コード", "調整数", "NE在庫_前", "NE在庫_後", "結果",
+                  "内訳", "事由", "キューID", "登録者"]
 
 KIND_SINGLE = "単品"
 KIND_GIFT = "贈答用"
@@ -56,29 +63,28 @@ ZONE_IN_HOUSE = "社内販売ゾーン"
 ZONE_PUSH = "販売強化ゾーン"
 ZONE_TO_SINGLE = "単品へ移行"
 
-TO_WAN = "ワン"
-TO_MARKE = "マーケ"
-TO_CONSULT = "相談"
+# 区分ごとに、ツールが何をするか
+DO_STOCK = "NE在庫を調整"      # このツールがNEの在庫数を直す（人への依頼は無し）
+DO_PROMO = "販促に回す"        # 在庫は動かさない。販促の対象として一覧に出す
+DO_CONSULT = "相談"            # 判定できない（先月の漏れの可能性）。在庫は動かさない
 
 ZONE_RULES = [
-    (KIND_SINGLE, None, 0, ZONE_TOO_SHORT, TO_CONSULT, "期限切れ・当月期限",
+    (KIND_SINGLE, None, 0, ZONE_TOO_SHORT, DO_CONSULT, "期限切れ・当月期限",
      "先月のチェック漏れの可能性。どう扱うか相談する"),
-    (KIND_SINGLE, 1, 1, ZONE_IN_HOUSE, TO_WAN, "社内販売ゾーン/在庫落とし（翌月）",
-     "在庫を落とす依頼をかけ、指定の場所へ移す"),
-    (KIND_SINGLE, 2, 2, ZONE_PUSH, TO_MARKE, "販売強化ゾーン（翌々月）",
-     "マーケに商品コードと数量を伝えて販促を依頼する"),
-    (KIND_GIFT, None, 2, ZONE_TOO_SHORT, TO_CONSULT, "贈答用の期限が短すぎ",
+    (KIND_SINGLE, 1, 1, ZONE_IN_HOUSE, DO_STOCK, "社内販売ゾーン/在庫落とし（翌月）",
+     "NEの在庫から落とし、商品は社内販売の場所へ移す"),
+    (KIND_SINGLE, 2, 2, ZONE_PUSH, DO_PROMO, "販売強化ゾーン（翌々月）",
+     "販促の対象にする（在庫はそのまま）"),
+    (KIND_GIFT, None, 2, ZONE_TOO_SHORT, DO_CONSULT, "贈答用の期限が短すぎ",
      "先月のチェック漏れの可能性。どう扱うか相談する"),
-    (KIND_GIFT, 3, 3, ZONE_TO_SINGLE, TO_WAN, "箱から単品移行（翌々々月）",
-     "箱を分解して単品へ移行する依頼をかける（化粧箱はストックしておく）"),
+    (KIND_GIFT, 3, 3, ZONE_TO_SINGLE, DO_STOCK, "箱から単品移行（翌々々月）",
+     "箱を分解して単品にし、NEの在庫も箱→単品へ移す（化粧箱はストックしておく）"),
 ]
 
-# チェックを保存したあとにやること（Trelloカードのチェックリストから）
-AFTER_CHECK_STEPS = [
-    "依頼文をChatworkで送り、そのあと口頭でワンに在庫修正を頼む",
-    "在庫修正のあと、NEの在庫と実数が合っているか確かめる",
-    "在庫落としが出たときは、在庫定数と発注点を見直してワンに口頭で伝える",
-]
+# NEに送る入出庫履歴の事由（50文字まで）
+STOCK_REASON = "賞味期限チェック {ym}（単品移行・在庫落とし）"
+# 1商品で一度に動かせる数の上限（打ち間違いで大きく動かさないため。箱10個の分解＝単品60個まで）
+STOCK_MAX_DELTA = 60
 
 # 既定の対象商品（Driveに shelf_life_items.csv が無いときだけ使う）。
 # 贈答用の単品移行先は商品名の内訳から（例: 幅4cm 4袋・幅8cm 2袋 → 0001-01×4／0001-04×2）。
@@ -361,42 +367,60 @@ def _agg(judged, zone):
     return sorted(acc.items())
 
 
-def _rule_head(zone):
-    for rule in ZONE_RULES:
-        if rule[3] == zone:
-            return rule[5]
-    return zone
+def stock_moves(judged, splits):
+    """区分 → NEの在庫の動き。
+    戻り値: {"moves": [{"code", "delta", "内訳"}], "errors": [文], "promo": [(code, qty)],
+             "consult": [文]}
+      - 単品へ移行: 贈答用を −箱数、単品移行先を ＋（中身×箱数）
+      - 社内販売ゾーン: 単品を −数
+    同じ商品コードの動きは1行にまとめる（NEへは1商品1行で送るため）。"""
+    net, notes, errors = {}, {}, []
 
+    def add(code, d, note):
+        net[code] = net.get(code, 0) + d
+        notes.setdefault(code, []).append(note)
 
-def messages(judged, splits):
-    """依頼文（Chatworkの定型文どおり）→ {"ワン": 文, "マーケ": 文, "相談": [行]}。
-    splits: 贈答用の商品コード → 単品移行先の文字列。該当が無い見出しは「なし」と書く。"""
-    to_single = _agg(judged, ZONE_TO_SINGLE)
-    in_house = _agg(judged, ZONE_IN_HOUSE)
-    push = _agg(judged, ZONE_PUSH)
-
-    wan = ["【月次】賞味期限チェック", "", "在庫修正お願いいたします。", "",
-           f"★{_rule_head(ZONE_TO_SINGLE)}"]
-    if to_single:
-        for code, qty in to_single:
-            wan.append(f"{code}×{qty}")
-            parts = parse_split(splits.get(code, ""))
-            if parts:
-                wan.append("→" + "/".join(f"{c}×{n * qty}" for c, n in parts))
-            else:
-                wan.append("→（単品移行先が未設定です。対象商品の設定に書いてください）")
-    else:
-        wan.append("なし")
-    wan += ["", f"★{_rule_head(ZONE_IN_HOUSE)}"]
-    wan += [f"{c}×{q}" for c, q in in_house] or ["なし"]
-
-    marke = ["【月次】賞味期限チェック", "", f"★{_rule_head(ZONE_PUSH)}"]
-    marke += [f"{c}×{q}" for c, q in push] or ["なし"]
-
+    for code, qty in _agg(judged, ZONE_TO_SINGLE):
+        parts = parse_split(splits.get(code, ""))
+        if not parts:
+            errors.append(f"{code}: 単品移行先が設定されていません（対象商品の設定に書いてください）")
+            continue
+        add(code, -qty, f"箱を{qty}個分解")
+        for c, n in parts:
+            add(c, n * qty, f"{code}×{qty}から +{n * qty}")
+    for code, qty in _agg(judged, ZONE_IN_HOUSE):
+        add(code, -qty, f"社内販売へ {qty}")
+    moves = [{"code": c, "delta": d, "内訳": "・".join(notes[c])}
+             for c, d in sorted(net.items()) if d != 0]
+    for m in moves:
+        if abs(m["delta"]) > STOCK_MAX_DELTA:
+            errors.append(f"{m['code']}: 動かす数 {m['delta']} が大きすぎます（±{STOCK_MAX_DELTA}まで）。"
+                          "数え間違いでないか確かめてください")
     consult = [f"{r['商品コード']}×{r['数量']}（期限 {fmt_date(r['賞味期限'])}）"
                for r in judged if r["区分"] == ZONE_TOO_SHORT and r["数量"] > 0]
-    return {TO_WAN: "\n".join(wan), TO_MARKE: "\n".join(marke), TO_CONSULT: consult,
-            "要依頼": bool(to_single or in_house), "要販促": bool(push)}
+    return {"moves": moves, "errors": errors, "promo": _agg(judged, ZONE_PUSH), "consult": consult}
+
+
+def adjust_log_rows(result, moves, check_id, reason, user, now=None):
+    """NEへの在庫調整の結果 → 記録の行（失敗しても、何が起きたかを残す）。"""
+    now = now or dt.datetime.now()
+    by_code = {r["code"]: r for r in result.get("results") or []}
+    before = result.get("before") or {}
+    rows = []
+    for m in moves:
+        r = by_code.get(m["code"], {})
+        b = r.get("before", (before.get(m["code"]) or {}).get("stock_quantity", ""))
+        status = ("反映済み" if r.get("ok") else
+                  ("ずれあり" if r else f"送っていない（{result.get('error') or '不明'}）"))
+        rows.append({"実行日時": now.strftime("%Y-%m-%d %H:%M:%S"), "チェックID": check_id,
+                     "商品コード": m["code"], "調整数": m["delta"], "NE在庫_前": b,
+                     "NE在庫_後": r.get("after", ""), "結果": status, "内訳": m["内訳"],
+                     "事由": reason, "キューID": result.get("que_id", ""), "登録者": user or ""})
+    return rows
+
+
+def stock_reason(check_date):
+    return STOCK_REASON.format(ym=check_date.strftime("%Y/%m"))
 
 
 def build_check_rows(judged, check_date, names, user, now=None):
