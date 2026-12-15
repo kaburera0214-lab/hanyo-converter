@@ -360,3 +360,27 @@ def test_lot_fix_replaces_only_that_product():
     assert sl.latest_check(pd.DataFrame(k + fix, columns=sl.CHECK_COLUMNS))["チェックID"].iloc[0].startswith("K")
     with pytest.raises(ValueError):
         sl.build_lot_fix_rows("menk0001-03", "", [(D(2027, 6, 1), 12)], "", "t")
+
+
+# ── 入荷の確認（発注どおりならOK、違えばNG） ──
+def _arr(**kw):
+    r = {"商品コード": "menk0001-01", "発注数": 10, "賞味期限": D(2027, 6, 15), "OK": False, "NG": False,
+         "実数": None, "理由": None, "備考": ""}
+    r.update(kw)
+    return r
+
+
+def test_arrival_entries_ok_ng_and_scanned():
+    out, problems, pending = sl.arrival_entries([
+        _arr(OK=True),
+        _arr(),                                                  # まだ
+        _arr(NG=True),                                           # 実数なし
+        _arr(NG=True, 実数=8),                                   # 理由なし
+        _arr(NG=True, 実数=8, 理由="足りない（後から届く）"),
+        _arr(OK=True, 賞味期限=None),                             # 期限なし
+        _arr(発注数=None, 実数=2, 賞味期限=D(2027, 7, 1)),          # JANで足した行
+        _arr(発注数=None),                                       # JANで足して数がまだ
+    ])
+    assert pending == 2 and len(problems) == 3
+    assert [(e["数量"], e["備考"]) for e in out] == [
+        (10, ""), (8, "発注10→入荷8（足りない（後から届く））"), (2, "")]

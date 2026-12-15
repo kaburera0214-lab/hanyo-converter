@@ -209,10 +209,23 @@ _REG_VER = "_sl_reg_ver"
 _REG_EDITED = "_sl_reg_edited"
 
 
+_REG_COLS = ("商品", "発注数", "賞味期限", "OK", "NG", "備考")
+_REG_NG_COLS = ("商品", "賞味期限", "発注数", "実数", "理由", "備考")
+_REG_NG_VALS = "_sl_reg_ng_vals"   # NGの行・発注に無い行に入れた実数・理由・備考 {行番号: {...}}
+
+
 def _empty_reg():
-    return pd.DataFrame({"商品": pd.Series(dtype=str), "数量": pd.Series(dtype="Int64"),
+    return pd.DataFrame({"商品": pd.Series(dtype=str), "発注数": pd.Series(dtype="Int64"),
                          "賞味期限": pd.Series(dtype="datetime64[ns]"),
+                         "OK": pd.Series(dtype=bool), "NG": pd.Series(dtype=bool),
                          "備考": pd.Series(dtype=str)})
+
+
+def _reg_rows(add):
+    """add: [{"code", "発注数"}] → 入荷の表に足す行。"""
+    return pd.DataFrame([{"商品": a["label"], "発注数": a["発注数"], "賞味期限": pd.NaT,
+                          "OK": False, "NG": False, "備考": ""} for a in add],
+                        columns=list(_REG_COLS))
 
 
 def _on_scan(items, jan_lookup):
@@ -231,12 +244,13 @@ def _on_scan(items, jan_lookup):
                        "対象にするなら下の「⚙️ 賞味期限を管理する商品」に足してください。")
         return
     df = st.session_state.get(_REG_EDITED, st.session_state.get(_REG, _empty_reg()))
-    df = pd.concat([df, pd.DataFrame([{"商品": _label(code, items), "数量": pd.NA,
-                                       "賞味期限": pd.NaT, "備考": ""}])], ignore_index=True)
+    df = pd.concat([df, _reg_rows([{"label": _label(code, items), "発注数": pd.NA}])],
+                   ignore_index=True).astype({"発注数": "Int64", "OK": bool, "NG": bool})
     st.session_state[_REG] = df
+    st.session_state.pop(_REG_EDITED, None)
     st.session_state[_REG_VER] = st.session_state.get(_REG_VER, 0) + 1
     st.session_state["_sl_scan_msg"] = ("success", f"{_label(code, items)} を足しました。"
-                                                   "数量と賞味期限を入れてください。")
+                                                   "下の表で賞味期限と、届いた数を入れてください。")
 
 
 def _load_placeorder(order_no, items):
@@ -261,13 +275,14 @@ def _load_placeorder(order_no, items):
     df = st.session_state.get(_REG_EDITED, st.session_state.get(_REG, _empty_reg()))
     have = {_code_of(x) for x in df["商品"].dropna()} if len(df) else set()
     add = [r for r in rows if r["商品コード"] not in have]
-    df = pd.concat([df, pd.DataFrame([{"商品": _label(r["商品コード"], items), "数量": r["数量"],
-                                       "賞味期限": pd.NaT, "備考": ""} for r in add])],
-                   ignore_index=True).astype({"数量": "Int64"})
+    df = pd.concat([df, _reg_rows([{"label": _label(r["商品コード"], items), "発注数": r["数量"]}
+                                   for r in add])],
+                   ignore_index=True).astype({"発注数": "Int64", "OK": bool, "NG": bool})
     st.session_state[_REG] = df
     st.session_state.pop(_REG_EDITED, None)
     st.session_state[_REG_VER] = st.session_state.get(_REG_VER, 0) + 1
-    note = f"発注番号 {order_no} から{len(add)}商品を並べました。数量は発注数です。届いた数と違えば直し、賞味期限を入れてください。"
+    note = (f"発注番号 {order_no} から{len(add)}商品を並べました。賞味期限を入れ、"
+            "発注数どおり届いていればOK、違えばNGに✅を付けてください。")
     if other:
         note += f"（賞味期限の対象外 {len(other)}商品は除外）"
     st.session_state["_sl_po_msg"] = ("success", note)
@@ -277,9 +292,12 @@ def _load_placeorder(order_no, items):
 def render_arrival(folder_id, ne_df, jan_lookup):
     store = _store(folder_id)
     items = _items(store, ne_df)
-    st.caption("賞味期限のある商品を入荷したら、ここで数量と賞味期限を記録します"
-               "（いままでの「賞味期限管理」シートの入荷チェックの代わり）。"
-               "記録したロットは、月次の賞味期限チェックに自動で並びます。")
+    st.caption("賞味期限のある商品を入荷したら、ここで賞味期限と届いた数を記録します。"
+               "記録したロットは、月次の賞味期限チェックに自動で並びます。"
+               "NEの入庫（仕入伝票）は、いつもどおりNEで行ってください（APIでは起票できないため）。")
+    st.info("**① 発注番号を入れて「発注から読み込む」**（発注が無いときはJANをスキャン）\n\n"
+            "② 箱を見て**賞味期限**を入れ、発注数どおり届いていれば「OK」、違えば「NG」に✅\n\n"
+            "③ NGの行だけ、下に出る表で届いた数と理由を入れて「入荷を記録する」")
     st.info(f"入荷日から**{sl.ARRIVAL_MIN_MONTHS}か月以上**期限があれば「{sl.ARRIVAL_OK}」。"
             f"足りなければ「{sl.ARRIVAL_SHORT}」と出るので、メーカーに確認してください。"
             "先入れ先出しできるよう、期限の近いものを手前に置いてください。")
@@ -301,34 +319,89 @@ def render_arrival(folder_id, ne_df, jan_lookup):
         getattr(st, msg[0])(msg[1])
 
     base = st.session_state.get(_REG, _empty_reg())
+    if len(base) and st.button("✅ 全部 発注数どおり届いた", key="sl_reg_all_ok"):
+        df = st.session_state.get(_REG_EDITED, base).copy()
+        has = df["発注数"].notna()
+        df.loc[has, "OK"] = True
+        df.loc[has, "NG"] = False
+        st.session_state[_REG] = df
+        st.session_state.pop(_REG_EDITED, None)
+        st.session_state[_REG_VER] = st.session_state.get(_REG_VER, 0) + 1
+        st.rerun()
     ed = st.data_editor(
         base, key=f"sl_reg_editor_{st.session_state.get(_REG_VER, 0)}", num_rows="dynamic",
-        hide_index=True, width="stretch",
+        hide_index=True, width="stretch", column_order=_REG_COLS, height=_height(len(base)),
         column_config={
             "商品": st.column_config.SelectboxColumn(
-                options=[_label(c, items) for c in items], width="medium", required=True),
-            "数量": st.column_config.NumberColumn(min_value=1, step=1, width="small"),
-            "賞味期限": st.column_config.DateColumn(format="YYYY/MM/DD", width="small"),
-            "備考": st.column_config.TextColumn(width="medium"),
+                options=[_label(c, items) for c in items], width="large", required=True,
+                help="同じ商品で期限が2種類あったら、行を足して分ける（数は下の表で入れる）"),
+            "発注数": st.column_config.NumberColumn(disabled=True, width="small",
+                                                  help="NEの発注明細の数。JANで足した行は空欄"),
+            "賞味期限": st.column_config.DateColumn(format="YYYY/MM/DD", width="small",
+                                                  help="箱の表示を見て入れる（必須）"),
+            "OK": st.column_config.CheckboxColumn("OK", width="small", help="発注数どおり届いた"),
+            "NG": st.column_config.CheckboxColumn("NG", width="small", help="違う → 下の表で実数と理由"),
+            "備考": st.column_config.TextColumn(width="small"),
         })
     st.session_state[_REG_EDITED] = ed
 
-    entries = [{"商品コード": _code_of(r["商品"]), "数量": r["数量"], "賞味期限": r["賞味期限"],
-                "備考": r["備考"]} for _, r in ed.iterrows() if str(r.get("商品") or "").strip()]
+    # NGの行と、発注に無い行（JANで足した・期限違いで足した）だけ、届いた数を入れる表を出す
+    vals = st.session_state.setdefault(_REG_NG_VALS, {})
+    ng_idx = [i for i, r in ed.iterrows() if str(r.get("商品") or "").strip()
+              and (bool(r.get("NG")) or pd.isna(r.get("発注数")))]
+    if ng_idx:
+        st.markdown("##### 届いた数を入れる行（NG・発注に無い行）")
+        ng_base = pd.DataFrame([{"商品": ed.at[i, "商品"], "賞味期限": ed.at[i, "賞味期限"],
+                                 "発注数": ed.at[i, "発注数"],
+                                 "実数": vals.get(i, {}).get("実数"), "理由": vals.get(i, {}).get("理由"),
+                                 "備考": vals.get(i, {}).get("備考", "")} for i in ng_idx],
+                               index=ng_idx, columns=list(_REG_NG_COLS)).astype({"実数": "Int64", "発注数": "Int64"})
+        ng_ed = st.data_editor(
+            ng_base, key=f"sl_reg_ng_{st.session_state.get(_REG_VER, 0)}_{'-'.join(map(str, ng_idx))}",
+            hide_index=True, width="stretch", column_order=_REG_NG_COLS, height=_height(len(ng_idx) - 1),
+            column_config={
+                "商品": st.column_config.TextColumn(disabled=True, width="large"),
+                "賞味期限": st.column_config.DateColumn(format="YYYY/MM/DD", disabled=True, width="small"),
+                "発注数": st.column_config.NumberColumn(disabled=True, width="small"),
+                "実数": st.column_config.NumberColumn("届いた数", min_value=0, step=1, width="small"),
+                "理由": st.column_config.SelectboxColumn(options=sl.ARRIVAL_DIFF_REASONS, width="medium",
+                                                       help="発注数と違うときは必須（発注に無い行は不要）"),
+                "備考": st.column_config.TextColumn(width="small", help="理由が「その他」なら必須"),
+            })
+        for i, r in ng_ed.iterrows():
+            vals[i] = {"実数": r["実数"], "理由": r["理由"], "備考": r["備考"]}
+
+    rows = []
+    for i, r in ed.iterrows():
+        if not str(r.get("商品") or "").strip():
+            continue
+        v = vals.get(i, {}) if i in ng_idx else {}
+        rows.append({"商品コード": _code_of(r["商品"]), "賞味期限": r["賞味期限"],
+                     "発注数": None if pd.isna(r["発注数"]) else int(r["発注数"]),
+                     "OK": bool(r["OK"]) if pd.notna(r["OK"]) else False,
+                     "NG": bool(r["NG"]) if pd.notna(r["NG"]) else False,
+                     "実数": v.get("実数"), "理由": v.get("理由"),
+                     "備考": " ".join(x for x in (str(r.get("備考") or "").strip(),
+                                                  str(v.get("備考") or "").strip()) if x)})
+    entries, problems, pending = sl.arrival_entries(rows)
+    if pending:
+        st.info(f"あと **{pending}行**。賞味期限を入れて、OKかNGに✅（発注に無い行は届いた数）を入れてください。")
+    for p in problems:
+        st.warning(p)
+
     preview = []
     for e in entries:
-        exp = sl.to_date(e["賞味期限"])
-        if exp:
-            days, verdict = sl.judge_arrival(arrival, exp)
-            preview.append({"商品": _label(e["商品コード"], items), "数量": e["数量"],
-                            "賞味期限": sl.fmt_date(exp), "有効日数": f"{days}日", "判定": verdict})
+        days, verdict = sl.judge_arrival(arrival, e["賞味期限"])
+        preview.append({"商品": _label(e["商品コード"], items), "数量": e["数量"],
+                        "賞味期限": sl.fmt_date(e["賞味期限"]), "有効日数": f"{days}日", "判定": verdict})
     if preview:
+        st.markdown("##### 記録する内容")
         _table(preview, [("商品", "商品", "44%"), ("数量", "数量", "8%"),
                          ("賞味期限", "賞味期限", "14%"), ("有効日数", "有効日数", "10%"),
                          ("判定", "判定", "24%")], color_col="判定")
 
     if st.button("💾 入荷を記録する", type="primary", key="sl_reg_save",
-                 disabled=not entries):
+                 disabled=not (entries and not pending and not problems)):
         names = {c: v["商品名"] for c, v in items.items()}
         try:
             rows = sl.build_arrival_rows(entries, arrival, order_no, names, _user())
@@ -344,6 +417,7 @@ def render_arrival(folder_id, ne_df, jan_lookup):
                 st.session_state["_sl_reg_done"] = (len(rows), short)
                 st.session_state[_REG] = _empty_reg()
                 st.session_state.pop(_REG_EDITED, None)
+                st.session_state.pop(_REG_NG_VALS, None)
                 st.session_state[_REG_VER] = st.session_state.get(_REG_VER, 0) + 1
                 st.rerun()
     done = st.session_state.pop("_sl_reg_done", None)

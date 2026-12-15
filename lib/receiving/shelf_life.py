@@ -276,6 +276,66 @@ def build_arrival_rows(entries, arrival_date, order_no, names, user, now=None):
     return rows
 
 
+# ── 入荷の確認（発注どおりならOK、違えばNGで実数と理由） ──
+# 2026-12-15 本人: 月次チェックと同じく、そのとおりならチェックするだけ・違うときだけ理由つきで入れる。
+ARRIVAL_DIFF_REASONS = ["足りない（後から届く）", "足りない（欠品・キャンセル）", "多く届いた",
+                        "破損していた（受け取った数に入れない）", "その他（備考に書く）"]
+
+
+def arrival_entries(rows):
+    """画面の行 → (記録する行 [{商品コード, 数量, 賞味期限, 備考}], 足りない入力 [文], まだの行数)。
+    rows: [{商品コード, 発注数, 賞味期限, OK, NG, 実数, 理由, 備考}]
+      発注数のある行: OK ＝ 発注数どおり届いた。NG ＝ 実数と理由が要る。
+      発注数の無い行（JANで足した・期限違いで足した）: 実数が要る（理由は要らない）。
+      賞味期限はどの行も必須（棚に置く前に箱の表示を見て入れる）。"""
+    out, problems, pending = [], [], 0
+    for r in rows:
+        code = str(r.get("商品コード") or "").strip()
+        if not code:
+            continue
+        exp = to_date(r.get("賞味期限"))
+        ordered = _int_or_none(r.get("発注数"))
+        actual = _int_or_none(r.get("実数"))
+        reason = str(r.get("理由") or "").strip()
+        note = str(r.get("備考") or "").strip()
+        ok, ng = bool(r.get("OK")), bool(r.get("NG"))
+        name = f"{code}（期限 {fmt_date(exp) or '未入力'}）"
+        if ordered is None:
+            if actual is None:
+                pending += 1
+                continue
+            qty, memo = actual, ""
+        elif ok and ng:
+            problems.append(f"{name}: OKとNGの両方に✅が付いています")
+            continue
+        elif not (ok or ng):
+            pending += 1
+            continue
+        elif ok:
+            qty, memo = ordered, ""
+        elif actual is None:
+            problems.append(f"{name}: NGの行は実数を入れてください")
+            continue
+        elif actual == ordered:
+            qty, memo = actual, ""
+        else:
+            if not reason:
+                problems.append(f"{name}: 発注{ordered} → 入荷{actual}の理由を選んでください")
+                continue
+            if reason == ARRIVAL_DIFF_REASONS[-1] and not note:
+                problems.append(f"{name}: 理由が「その他」のときは備考に中身を書いてください")
+                continue
+            qty, memo = actual, f"発注{ordered}→入荷{actual}（{reason}）"
+        if not exp:
+            problems.append(f"{name}: 賞味期限を入れてください")
+            continue
+        if qty <= 0:
+            continue                      # 1つも届いていない行は記録しない（理由は画面で選んだとおり）
+        out.append({"商品コード": code, "数量": qty, "賞味期限": exp,
+                    "備考": " / ".join(x for x in (memo, note) if x)})
+    return out, problems, pending
+
+
 # ── 発注番号から入力行を作る（NEの発注明細を読むだけ。仕入伝票はAPIで起票できない＝NEで人が行う） ──
 # NE APIの発注・仕入系は検索と件数だけ（developer.next-engine.com/api 2026-12-15 確認）。
 PLACEORDER_ROW_EP = "api_v1_placeorder_row/search"
