@@ -336,8 +336,53 @@ def latest_check(checks_df):
     if checks_df is None or checks_df.empty:
         return pd.DataFrame(columns=CHECK_COLUMNS)
     df = checks_df.fillna("")
-    last = sorted(df["チェックID"].astype(str).unique())[-1]
-    return df[df["チェックID"].astype(str) == last]
+    ids = sorted(i for i in df["チェックID"].astype(str).unique() if not i.startswith(FIX_PREFIX))
+    if not ids:
+        return pd.DataFrame(columns=CHECK_COLUMNS)
+    return df[df["チェックID"].astype(str) == ids[-1]]
+
+
+# ── ロットの付け直し（月次チェックの合間に、1商品のロットを正しい形に直す） ──
+# 例: 2026-12-15 冷汁 menk0001-03 の12個がすべて 2027/06/01 だと分かった（本人）。
+# チェックIDを L で始め、その商品だけの「前回の残り」を差し替える。ほかの商品には触らない。
+FIX_PREFIX = "L"
+
+
+def build_lot_fix_rows(code, name, lots, reason, user, now=None):
+    """lots: [(賞味期限, 数量)] → 記録の行。数量0のロットは使わない。理由は必須。"""
+    now = now or dt.datetime.now()
+    reason = str(reason or "").strip()
+    if not reason:
+        raise ValueError("直す理由を書いてください")
+    lots = [(to_date(e), int(q)) for e, q in lots if q and int(q) > 0]
+    if not lots or any(e is None for e, _q in lots):
+        raise ValueError("賞味期限と数量の入ったロットが1つもありません")
+    return [{"チェックID": f"{FIX_PREFIX}{now:%Y%m%d%H%M%S}", "保存日時": now.strftime("%Y-%m-%d %H:%M:%S"),
+             "チェック日": fmt_date(now.date()), "商品コード": code, "商品名": name, "数量": q,
+             "賞味期限": fmt_date(e), "有効月数": "", "区分": ZONE_NONE,
+             "備考": f"ロットの付け直し: {reason}", "登録者": user or ""} for e, q in lots]
+
+
+def base_rows_by_code(checks_df):
+    """商品コード → (前回の残りの行, その保存日時)。
+    月次チェック（K）は全商品を数えたものとして扱い、そのあとにロットの付け直し（L）があれば
+    その商品だけ差し替える。チェックに出てこない商品は「残り無し・その日時以降の入荷だけ」。"""
+    if checks_df is None or checks_df.empty:
+        return {}, ""
+    df = checks_df.fillna("")
+    last = latest_check(df)
+    k_since = str(last["保存日時"].max()) if not last.empty else ""
+    out = {}
+    for code, g in last.groupby("商品コード"):
+        out[str(code)] = (g, k_since)
+    fixes = df[df["チェックID"].astype(str).str.startswith(FIX_PREFIX)]
+    for code, g in fixes.groupby("商品コード"):
+        fid = sorted(g["チェックID"].astype(str).unique())[-1]
+        fg = g[g["チェックID"].astype(str) == fid]
+        t = str(fg["保存日時"].max())
+        if t > k_since:
+            out[str(code)] = (fg, t)
+    return out, k_since
 
 
 def expected_lots(checks_df, arr_df, splits=None):
@@ -347,35 +392,36 @@ def expected_lots(checks_df, arr_df, splits=None):
     出荷で減った分はここでは引かない（should_be_lots でNEの今の在庫から割り振る）。
     戻り値: [{商品コード, 賞味期限(date), 見込み, 出どころ}]（商品コード→期限の順）
     """
-    last = latest_check(checks_df)
-    since = ""
+    bases, k_since = base_rows_by_code(checks_df)
+    since = {c: t for c, (_g, t) in bases.items()}
     lots = {}
-    for _, r in last.iterrows():
-        since = max(since, str(r["保存日時"]))
-        exp = to_date(r["賞味期限"])
-        try:
-            qty = int(float(r["数量"] or 0))
-        except (TypeError, ValueError):
-            qty = 0
-        if not (exp and qty > 0):
-            continue
-        zone = str(r.get("区分") or "")
-        if zone == ZONE_IN_HOUSE:
-            continue                      # 社内販売へ出した（NEの在庫からも落とした）
-        if zone == ZONE_TO_SINGLE:
-            # 箱は分解した。中身は同じ期限の単品のロットとして引き継ぐ
-            for c, n in parse_split((splits or {}).get(str(r["商品コード"]), "")):
-                key = (c, exp)
-                lots.setdefault(key, {"見込み": 0, "出どころ": set()})
-                lots[key]["見込み"] += n * qty
-                lots[key]["出どころ"].add(f"{r['商品コード']}を分解")
-            continue
-        key = (str(r["商品コード"]), exp)
-        lots.setdefault(key, {"見込み": 0, "出どころ": set()})
-        lots[key]["見込み"] += qty
-        lots[key]["出どころ"].add("前回の残り")
+    for _code, (g, _t) in sorted(bases.items()):
+        for _, r in g.iterrows():
+            exp = to_date(r["賞味期限"])
+            try:
+                qty = int(float(r["数量"] or 0))
+            except (TypeError, ValueError):
+                qty = 0
+            if not (exp and qty > 0):
+                continue
+            zone = str(r.get("区分") or "")
+            if zone == ZONE_IN_HOUSE:
+                continue                      # 社内販売へ出した（NEの在庫からも落とした）
+            if zone == ZONE_TO_SINGLE:
+                # 箱は分解した。中身は同じ期限の単品のロットとして引き継ぐ
+                for c, n in parse_split((splits or {}).get(str(r["商品コード"]), "")):
+                    key = (c, exp)
+                    lots.setdefault(key, {"見込み": 0, "出どころ": set()})
+                    lots[key]["見込み"] += n * qty
+                    lots[key]["出どころ"].add(f"{r['商品コード']}を分解")
+                continue
+            key = (str(r["商品コード"]), exp)
+            lots.setdefault(key, {"見込み": 0, "出どころ": set()})
+            lots[key]["見込み"] += qty
+            lots[key]["出どころ"].add("前回の残り")
     for _, r in effective_arrivals(arr_df).iterrows():
-        if since and str(r["登録日時"]) <= since:
+        t = since.get(str(r["商品コード"]), k_since)
+        if t and str(r["登録日時"]) <= t:
             continue
         exp = to_date(r["賞味期限"])
         if not exp:
@@ -438,8 +484,8 @@ def _int_or_none(v):
 def counted_rows(rows):
     """画面の行 → (数えた結果 [{商品コード, 賞味期限, 数量, あるべき, 理由, 備考}], 足りない入力 [文],
     まだ手を付けていない行の数)。
-    rows: [{商品コード, 賞味期限, あるべき, 合っている, 実数, 理由, 備考}]
-      合っている ＝ 実数はあるべき数のまま。違うときは実数と理由が要る（その他なら備考も）。
+    rows: [{商品コード, 賞味期限, あるべき, 合っている, NG, 実数, 理由, 備考}]
+      合っている（OK）＝ 実数はあるべき数のまま。NG のときだけ実数と理由が要る（その他なら備考も）。
       記録に無い分（期限なし）は、合っていても期限を入れてもらう。"""
     out, problems, pending = [], [], 0
     for r in rows:
@@ -452,10 +498,19 @@ def counted_rows(rows):
         reason = str(r.get("理由") or "").strip()
         note = str(r.get("備考") or "").strip()
         name = f"{code}（期限 {fmt_date(exp) or '未入力'}）"
-        if bool(r.get("合っている")) and (actual is None or actual == should):
+        ok, ng = bool(r.get("合っている")), bool(r.get("NG"))
+        if r.get("あるべき") is None or str(r.get("あるべき")) in ("", "<NA>", "nan"):
+            ng = True                     # 見つけて足したロットは、数を入れてもらう
+        if ok and ng and r.get("あるべき") not in (None, ""):
+            problems.append(f"{name}: OKとNGの両方に✅が付いています")
+            continue
+        if not ng:
+            if not ok:
+                pending += 1              # まだ数えていない
+                continue
             qty, reason = should, ""
         elif actual is None:
-            pending += 1          # まだ数えていない（チェックも実数も無い）
+            problems.append(f"{name}: NGの行は実数を入れてください")
             continue
         elif actual == should:
             qty, reason = actual, ""

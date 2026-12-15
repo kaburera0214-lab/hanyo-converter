@@ -395,7 +395,15 @@ _CHK_EDITED = "_sl_chk_edited"  # 表の編集結果（全部合っているボ�
 _CHK_VER = "_sl_chk_ver"
 _NE_NOW = "_sl_ne_now"          # NEの今の在庫 {"stock": {code: 行}, "at": "HH:MM"}
 _DONE = "_sl_chk_done"
-_COLS = ("商品", "賞味期限", "あるべき", "合っている", "実数", "理由", "備考")
+_COLS = ("商品", "賞味期限", "あるべき", "OK", "NG", "備考")
+_NG_COLS = ("商品", "賞味期限", "あるべき", "実数", "理由", "備考")
+_NG_VALS = "_sl_ng_vals"        # NGの行に入れた実数・理由・備考 {行番号: {...}}
+_ROW_H = 35
+
+
+def _height(n):
+    """表の高さ: 全行が見える高さ（スクロールさせない＝読み飛ばしを防ぐ）。"""
+    return _ROW_H * (n + 2) + 3
 
 
 def _ne_call(endpoint, params=None):
@@ -417,14 +425,14 @@ def _check_base(checks, arr, items, ne_rows):
     should = sl.should_be_lots(lots, ne_stock, list(items))
     df = pd.DataFrame([{"商品": _label(r["商品コード"], items),
                         "賞味期限": pd.Timestamp(r["賞味期限"]) if r["賞味期限"] else pd.NaT,
-                        "あるべき": r["あるべき"], "合っている": False, "実数": None, "理由": None,
+                        "あるべき": r["あるべき"], "OK": False, "NG": False,
                         "備考": "" if r["賞味期限"] else sl.UNKNOWN_LOT}
                        for r in should], columns=list(_COLS))
-    return df.astype({"あるべき": "Int64", "実数": "Int64", "合っている": bool})
+    return df.astype({"あるべき": "Int64", "OK": bool, "NG": bool})
 
 
 def _reset_check():
-    for k in (_CHK, _CHK_EDITED, _NE_NOW):
+    for k in (_CHK, _CHK_EDITED, _NE_NOW, _NG_VALS):
         st.session_state.pop(k, None)
     st.session_state[_CHK_VER] = st.session_state.get(_CHK_VER, 0) + 1
 
@@ -437,8 +445,8 @@ def render_check(folder_id, ne_df):
 
     st.caption("毎月1日〜5日に、棚にある賞味期限商品をロットごとに数えます。")
     st.info("**NEの今の在庫と入荷記録から「あるべき数」を出しています。**\n\n"
-            "① 棚で数えて、合っていれば「OK」に✅（全部合っていれば下のボタン1つ）\n\n"
-            "② 違うときだけ「実数」と「理由」を入れる（破損・紛失・記録に無いロットなど）\n\n"
+            "① 棚で数えて、合っていれば「OK」、違えば「NG」に✅（全部合っていれば下のボタン1つ）\n\n"
+            "② NGの行だけ、下に出る表で「実数」と「理由」を入れる（破損・紛失・記録に無いロットなど）\n\n"
             "③ 「記録してNEに反映」を押す。期限の近いものの在庫落とし・単品移行と、数の違いはツールがNEに反映します。")
     for line in sl.rule_lines():
         st.markdown(f"- {line}")
@@ -474,7 +482,8 @@ def render_check(folder_id, ne_df):
         st.success("NEにも記録にも、賞味期限商品の在庫はありません。数えるものはありません。")
     elif st.button("✅ 全部あるべき数のとおり", key="sl_all_ok"):
         df = st.session_state.get(_CHK_EDITED, base).copy()
-        df["合っている"] = True
+        df["OK"] = True
+        df["NG"] = False
         st.session_state[_CHK] = df
         st.session_state.pop(_CHK_EDITED, None)
         st.session_state[_CHK_VER] = st.session_state.get(_CHK_VER, 0) + 1
@@ -483,33 +492,65 @@ def render_check(folder_id, ne_df):
     ed = st.data_editor(
         base, key=f"sl_chk_editor_{st.session_state.get(_CHK_VER, 0)}",
         num_rows="dynamic", hide_index=True, width="stretch", column_order=_COLS,
+        height=_height(len(base)),
         column_config={
             "商品": st.column_config.SelectboxColumn(
-                options=[_label(c, items) for c in items], width="medium", required=True,
-                help="記録に無いロットを見つけたら、いちばん下に行を足す"),
+                options=[_label(c, items) for c in items], width="large", required=True,
+                help="記録に無いロットを見つけたら、いちばん下に行を足す（数は下のNGの表で入れる）"),
             "賞味期限": st.column_config.DateColumn(format="YYYY/MM/DD", width="small",
                                                   help="空欄は「記録に無い分」。棚の表示を見て入れる"),
             "あるべき": st.column_config.NumberColumn(disabled=True, width="small",
                                                     help="NEの今の在庫を、記録のロットに割り振った数"),
-            "合っている": st.column_config.CheckboxColumn("OK", width="small",
-                                                       help="棚の数があるべき数と合っていれば✅"),
-            "実数": st.column_config.NumberColumn(min_value=0, step=1, width="small",
-                                                help="違うときだけ。無くなっていたら0"),
-            "理由": st.column_config.SelectboxColumn(options=sl.DIFF_REASONS, width="medium",
-                                                   help="実数があるべき数と違うときは必須"),
+            "OK": st.column_config.CheckboxColumn("OK", width="small", help="あるべき数と合っている"),
+            "NG": st.column_config.CheckboxColumn("NG", width="small", help="違う → 下の表で実数と理由"),
             "備考": st.column_config.TextColumn(width="small"),
         })
     st.caption("賞味期限が空欄の行は「記録に無い分」（NEの在庫が記録より多い分）。棚で期限を見て入れてください。")
     st.session_state[_CHK_EDITED] = ed
 
+    # NGの行（と、足したロット）だけ、実数と理由を入れる表を出す
+    vals = st.session_state.setdefault(_NG_VALS, {})
+    ng_idx = [i for i, r in ed.iterrows() if str(r.get("商品") or "").strip()
+              and (bool(r.get("NG")) or pd.isna(r.get("あるべき")))]
+    ng_ed = None
+    if ng_idx:
+        st.markdown("##### NGの行: 実数と理由を入れてください")
+        ng_base = pd.DataFrame([{"商品": ed.at[i, "商品"], "賞味期限": ed.at[i, "賞味期限"],
+                                 "あるべき": ed.at[i, "あるべき"],
+                                 "実数": vals.get(i, {}).get("実数"), "理由": vals.get(i, {}).get("理由"),
+                                 "備考": vals.get(i, {}).get("備考", "")} for i in ng_idx],
+                               index=ng_idx, columns=list(_NG_COLS)).astype({"実数": "Int64", "あるべき": "Int64"})
+        ng_ed = st.data_editor(
+            ng_base, key=f"sl_ng_{st.session_state.get(_CHK_VER, 0)}_{'-'.join(map(str, ng_idx))}",
+            hide_index=True, width="stretch", column_order=_NG_COLS, height=_height(len(ng_idx) - 1),
+            column_config={
+                "商品": st.column_config.TextColumn(disabled=True, width="large"),
+                "賞味期限": st.column_config.DateColumn(format="YYYY/MM/DD", disabled=True, width="small"),
+                "あるべき": st.column_config.NumberColumn(disabled=True, width="small"),
+                "実数": st.column_config.NumberColumn(min_value=0, step=1, width="small",
+                                                    help="棚で数えた数。無くなっていたら0"),
+                "理由": st.column_config.SelectboxColumn(options=sl.DIFF_REASONS, width="medium"),
+                "備考": st.column_config.TextColumn(width="small", help="理由が「その他」なら必須"),
+            })
+        for i, r in ng_ed.iterrows():
+            vals[i] = {"実数": r["実数"], "理由": r["理由"], "備考": r["備考"]}
+
     kinds = {c: v["種別"] for c, v in items.items()}
-    rows = [{"商品コード": _code_of(r["商品"]), "賞味期限": r["賞味期限"], "あるべき": r["あるべき"],
-             "合っている": bool(r["合っている"]) if pd.notna(r["合っている"]) else False,
-             "実数": r["実数"], "理由": r["理由"], "備考": r["備考"]}
-            for _, r in ed.iterrows() if str(r.get("商品") or "").strip()]
+    rows = []
+    for i, r in ed.iterrows():
+        if not str(r.get("商品") or "").strip():
+            continue
+        v = vals.get(i, {}) if i in ng_idx else {}
+        rows.append({"商品コード": _code_of(r["商品"]), "賞味期限": r["賞味期限"],
+                     "あるべき": None if pd.isna(r["あるべき"]) else int(r["あるべき"]),
+                     "合っている": bool(r["OK"]) if pd.notna(r["OK"]) else False,
+                     "NG": bool(r["NG"]) if pd.notna(r["NG"]) else False,
+                     "実数": v.get("実数"), "理由": v.get("理由"),
+                     "備考": " ".join(x for x in (str(r.get("備考") or "").replace(sl.UNKNOWN_LOT, "").strip(),
+                                                  str(v.get("備考") or "").strip()) if x)})
     counted, problems, pending = sl.counted_rows(rows)
     if pending:
-        st.info(f"あと **{pending}行**。数えて✅を付けるか、実数と理由を入れてください。")
+        st.info(f"あと **{pending}行**。数えてOKかNGに✅を付けてください。")
     for p in problems:
         st.warning(p)
 
@@ -537,6 +578,47 @@ def render_check(folder_id, ne_df):
                    + "、".join(f"{c}×{q}" for c, q in plan["promo"]))
     ready = bool(rows) and not pending and not problems and not missing
     _stock_section(store, items, judged, check_date, plan, ne_now["stock"], ready)
+    _lot_fix(store, items, ne_now["stock"])
+
+
+def _lot_fix(store, items, ne_rows):
+    """1商品のロットを正しい形に直す（月次チェックの合間に、期限の取り違えなどが分かったとき）。
+    NEの在庫数は変えない。記録の「前回の残り」をその商品だけ差し替える。"""
+    done = st.session_state.pop("_sl_fix_done", None)
+    if done:
+        st.success(done)
+    with st.expander("🛠 ロットの付け直し（期限の取り違えが分かったときなど）", expanded=False):
+        st.caption("1つの商品について、今あるロット（賞味期限と数）を正しい形に直します。"
+                   "NEの在庫数は変えません。ほかの商品の記録にも触りません。直した内容と理由は記録に残ります。")
+        code = st.selectbox("商品", list(items), format_func=lambda c: _label(c, items), key="sl_fix_code")
+        ne_q = ne_rows.get(code, {}).get("stock_quantity")
+        st.caption(f"NEの今の在庫: {ne_q if ne_q is not None else '不明'}")
+        lots = []
+        for n in range(3):
+            c1, c2 = st.columns(2)
+            e = c1.date_input(f"賞味期限 {n + 1}", value=None, key=f"sl_fix_exp{n}")
+            q = c2.number_input(f"数 {n + 1}", min_value=0, step=1, value=0, key=f"sl_fix_qty{n}")
+            if e and q:
+                lots.append((e, int(q)))
+        reason = st.text_input("直す理由（必須）", key="sl_fix_reason",
+                               placeholder="例: 冷汁の12個はすべて2027/06/01だった")
+        total = sum(q for _e, q in lots)
+        if ne_q is not None and lots and total != int(float(ne_q)):
+            st.warning(f"合計 {total} がNEの在庫 {ne_q} と違います（違う分は次の月次チェックで「記録に無い分」"
+                       "か、古いロットから減った形で出ます）")
+        if st.button("💾 このロットに付け直す", key="sl_fix_save", disabled=not (lots and reason.strip())):
+            try:
+                rows = sl.build_lot_fix_rows(code, items[code]["商品名"], lots, reason, _user())
+                _append(store, sl.CHECKS_FILE, sl.CHECK_COLUMNS, rows)
+            except Exception as e:  # noqa: BLE001
+                st.error(f"⛔ 記録できませんでした（{e}）")
+                return
+            st.session_state["_sl_fix_done"] = (f"{code} のロットを付け直しました: " + "、".join(
+                f"{sl.fmt_date(e)}×{q}" for e, q in lots))
+            for k in [f"sl_fix_exp{n}" for n in range(3)] + [f"sl_fix_qty{n}" for n in range(3)] + ["sl_fix_reason"]:
+                st.session_state.pop(k, None)
+            _reset_check()
+            st.rerun()
 
 
 def _stock_section(store, items, judged, check_date, plan, ne_rows, ready):

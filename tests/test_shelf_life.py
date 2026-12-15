@@ -282,8 +282,10 @@ def test_should_be_skips_code_ne_could_not_read():
 
 def _row(**kw):
     r = {"商品コード": "menk0001-03", "賞味期限": D(2027, 4, 5), "あるべき": 2, "合っている": False,
-         "実数": None, "理由": None, "備考": ""}
+         "NG": False, "実数": None, "理由": None, "備考": ""}
     r.update(kw)
+    if r["実数"] is not None and "NG" not in kw:
+        r["NG"] = True
     return r
 
 
@@ -331,3 +333,30 @@ def test_expected_lots_carry_over_split_and_drop_in_house():
     got = {(l["商品コード"], l["賞味期限"]): l["見込み"] for l in lots}
     assert got == {("menk0001-01", D(2027, 4, 5)): 4, ("menk0001-04", D(2027, 4, 5)): 2,
                    ("menk0001-01", D(2027, 6, 15)): 3}
+
+
+def test_counted_rows_ok_and_ng_both_is_problem_and_ng_needs_actual():
+    _o, problems, pending = sl.counted_rows([_row(合っている=True, NG=True), _row(NG=True)])
+    assert len(problems) == 2 and pending == 0
+
+
+def test_lot_fix_replaces_only_that_product():
+    k = [{"チェックID": "K20261201100000", "保存日時": "2026-12-01 10:00:00", "チェック日": "2026/12/01",
+          "商品コード": c, "商品名": "", "数量": q, "賞味期限": e, "有効月数": "", "区分": "-",
+          "備考": "", "登録者": ""}
+         for c, q, e in [("menk0001-03", 6, "2027/02/25"), ("menk0001-03", 2, "2027/04/05"),
+                         ("menk0001-05", 6, "2027/02/10")]]
+    fix = sl.build_lot_fix_rows("menk0001-03", "冷汁", [(D(2027, 6, 1), 12)], "全部6/1だった", "t",
+                                now=dt.datetime(2026, 12, 15, 13, 0))
+    arr = pd.DataFrame([{"ID": "A1", "区分": "登録", "取消元ID": "", "登録日時": "2026-12-11 10:00:00",
+                         "入荷日": "2026/12/11", "発注番号": "", "商品コード": c, "商品名": "", "数量": 4,
+                         "賞味期限": "2027/06/01", "有効日数": "", "判定": "", "備考": "", "登録者": ""}
+                        for c in ("menk0001-03", "menk0001-05")], columns=sl.ARRIVAL_COLUMNS)
+    lots = sl.expected_lots(pd.DataFrame(k + fix, columns=sl.CHECK_COLUMNS), arr)
+    got = {(l["商品コード"], l["賞味期限"]): l["見込み"] for l in lots}
+    # 冷汁は付け直しが正（12/11の入荷は付け直しより前なので足さない）。きのこ汁は前回＋入荷
+    assert got == {("menk0001-03", D(2027, 6, 1)): 12,
+                   ("menk0001-05", D(2027, 2, 10)): 6, ("menk0001-05", D(2027, 6, 1)): 4}
+    assert sl.latest_check(pd.DataFrame(k + fix, columns=sl.CHECK_COLUMNS))["チェックID"].iloc[0].startswith("K")
+    with pytest.raises(ValueError):
+        sl.build_lot_fix_rows("menk0001-03", "", [(D(2027, 6, 1), 12)], "", "t")
