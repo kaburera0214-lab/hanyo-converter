@@ -87,6 +87,25 @@ def test_goods_item_set_stops_when_value_moved():
     assert "api_v1_master_goods/upload" not in calls
 
 
+def test_goods_merchandise_set_stops_when_value_moved():
+    calls = []
+
+    class B:
+        def call(self, ep, params=None):
+            calls.append(ep)
+            return {"data": [{"goods_id": "e1", "goods_merchandise_id": "0"}]}
+    out = w.job_goods_merchandise_set({"items": [{"code": "e1", "value": "2", "expect": "1"}]}, B())
+    assert not out["ok"] and out["error"] == "moved"
+    assert "api_v1_master_goods/upload" not in calls
+
+
+@pytest.mark.parametrize("item", [{"code": "e1", "value": "3", "expect": "1"},
+                                  {"code": "e1", "value": "2", "expect": ""}])
+def test_goods_merchandise_set_refuses_unknown_ids(item):
+    with pytest.raises(ValueError):
+        w.job_goods_merchandise_set({"items": [item]}, None)
+
+
 def test_add_row_xml_has_goods_qty_and_zero_price():
     x = w.add_row_xml(2, "4920520992103", "ラッピング袋【M】", 1)
     assert '<receive_order_row_no value="2">' in x and "<receive_order_row_quantity>1<" in x

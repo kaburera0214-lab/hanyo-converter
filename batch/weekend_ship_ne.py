@@ -1034,6 +1034,53 @@ def job_goods_item_set(job, budget):
             "que_id": que, "que": last, "results": results}
 
 
+# 取扱区分（goods_merchandise_id）。0=取扱中 / 1=取扱中止 / 2=ﾒｰｶｰ取扱中止（master_sync の実データで確認）
+MERCHANDISE_IDS = ("0", "1", "2")
+# 商品マスタアップロードCSVで取扱区分を書く列名（NE商品一括登録の英語フィールド名）
+MERCHANDISE_UPLOAD_FIELD = "toriatukai_kbn"
+
+
+def job_goods_merchandise_set(job, budget):
+    """商品マスタの取扱区分を書き換える。items=[{"code","value","expect"}]（value・expect は 0/1/2）。
+    expect（今入っているはずの値）と違う商品が1件でもあれば何も送らない（人が先に直した分を上書きしない）。
+    送った後に読み直して返す。仕入先サイトとの照合で、欠品扱いのまま入荷していた・終売なのに欠品扱い、を直す。"""
+    items = [{"code": str(i["code"]).strip(), "value": str(i["value"]).strip(),
+              "expect": str(i.get("expect") or "").strip()} for i in job.get("items") or []]
+    if not items or len(items) > 30:
+        raise ValueError("items は1〜30件です")
+    if any(i["value"] not in MERCHANDISE_IDS or i["expect"] not in MERCHANDISE_IDS for i in items):
+        raise ValueError("value・expect は 0/1/2 です")
+    field = job.get("upload_field") or MERCHANDISE_UPLOAD_FIELD
+    codes = [i["code"] for i in items]
+
+    def read():
+        rows = search_all(budget, "api_v1_master_goods/search", ["goods_id", "goods_merchandise_id"],
+                          {"goods_id-in": ",".join(codes)})
+        return {str(r["goods_id"]): str(r.get("goods_merchandise_id") or "") for r in rows}
+
+    before = read()
+    missing = [c for c in codes if c not in before]
+    moved = [i["code"] for i in items if i["code"] in before and before[i["code"]] != i["expect"]]
+    if missing or moved:
+        return {"ok": False, "error": "missing" if missing else "moved", "codes": missing or moved, "before": before}
+    if job.get("dry_run"):
+        return {"ok": True, "dry_run": True, "before": before}
+    data = goods.build_csv([{"syohin_code": i["code"], field: i["value"]} for i in items])
+    res = budget.call("api_v1_master_goods/upload", {"data_type": "csv", "data": data, "wait_flag": "1"})
+    que, last = str(res.get("que_id") or ""), {}
+    for _ in range(20):
+        time.sleep(15)
+        rows = budget.call(QUE_EP, {"fields": "que_id,que_status_id,que_message", "que_id-eq": que}).get("data") or []
+        last = rows[0] if rows else {}
+        if str(last.get("que_status_id")) in ("2", "-1"):
+            break
+    after = read()
+    results = [{"code": i["code"], "before": before[i["code"]], "after": after.get(i["code"]),
+                "ok": after.get(i["code"]) == i["value"]} for i in items]
+    return {"ok": str(last.get("que_status_id")) == "2" and all(r["ok"] for r in results),
+            "que_id": que, "que": last, "results": results}
+
+
 def job_open_rows(job, budget):
     """goods_ids の商品を含む、出荷前（受注状態50未満・キャンセルなし）の伝票の明細を全部返す（読むだけ）。
     氏名・住所は取らない。"""
@@ -1187,7 +1234,7 @@ def job_add_row(job, budget):
     return {"ok": all(r["ok"] for r in results), "results": results, "rows_after": after}
 
 
-JOBS = {"stock_adjust": job_stock_adjust, "goods_items": job_goods_items, "goods_item_set": job_goods_item_set, "open_rows": job_open_rows, "row_qty": job_row_qty, "add_row": job_add_row, "order_prep": job_order_prep, "order_upload": job_order_upload,
+JOBS = {"stock_adjust": job_stock_adjust, "goods_items": job_goods_items, "goods_item_set": job_goods_item_set, "goods_merchandise_set": job_goods_merchandise_set, "open_rows": job_open_rows, "row_qty": job_row_qty, "add_row": job_add_row, "order_prep": job_order_prep, "order_upload": job_order_upload,
         "ping": job_ping, "snapshot": job_snapshot, "apply": job_apply, "ship": job_ship,
         "holds": job_holds, "inspect": job_inspect, "fields": job_fields, "csvsrc": job_csvsrc, "history": job_history, "shipped_list": job_shipped_list, "confirm_peek": job_confirm_peek, "wait_reasons": job_wait_reasons, "confirm_stats": job_confirm_stats, "dokon_peek": job_dokon_peek, "exit": job_exit}
 
