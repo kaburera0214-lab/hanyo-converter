@@ -449,7 +449,7 @@ def _stock_section(store, items, judged, check_date, plan):
         st.markdown("**このあとやること**")
         st.markdown("- 社内販売ゾーン・単品移行の商品を棚から移す（化粧箱はストック）")
         if done["promo"]:
-            st.markdown("- 販売強化ゾーン: " + "、".join(f"{c}×{q}" for c, q in done["promo"]))
+            st.markdown("- 販売強化ゾーンをレビュープレゼントの商品に設定し直す: " + "、".join(f"{c}×{q}" for c, q in done["promo"]))
         st.markdown("- 在庫落としが出たときは、在庫定数と発注点を見直す")
 
 
@@ -535,7 +535,7 @@ def render_check(folder_id, ne_df):
         st.error("🔴 期限が短すぎるもの（先月のチェック漏れの可能性）。在庫は動かさないので、扱いを相談してください: "
                  + "、".join(plan["consult"]))
     if plan["promo"]:
-        st.warning("🟡 販売強化ゾーン（在庫はそのまま・販促の対象）: "
+        st.warning("🟡 販売強化ゾーン（在庫はそのまま・レビュープレゼントに使う商品に設定し直す）: "
                    + "、".join(f"{c}×{q}" for c, q in plan["promo"]))
     _stock_section(store, items, judged, check_date, plan)
 
