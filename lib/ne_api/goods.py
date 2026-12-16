@@ -94,7 +94,8 @@ def call_estimate(n_rows):
     return math.ceil(n_rows / SEARCH_CHUNK) + 1 + polls
 
 
-FIRST_WAIT = 3   # upload 直後は NE がまだ処理していないことが多い。最初の確認の前に待つ秒数
+FIRST_WAIT = 8   # upload 直後は NE がまだ処理していないことが多い。最初の確認の前に待つ秒数
+# 2026-12-16 3→8（本人採用）：3秒だと平均1.4回聞いていた。待ちを延ばして1回で済ませ、NE API の回数を減らす
 
 
 def wait_que(que_id, timeout=120, interval=5, first_wait=FIRST_WAIT):

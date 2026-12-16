@@ -89,6 +89,39 @@ def _rakuten_each(step, items, results, failed, key, on_step, fn, describe):
         failed[key] = pending
 
 
+def _ne_batch_merged(rows, results, failed, on_step):
+    """価格も変わる商品は、ロケーション・項目1と売価を1回の upload にまとめる（2026-12-16 本人採用。NE API の回数を
+    1商品あたり 約2.2回 減らす）。結果は今までどおり ①NE本体 ②NE売価 の両方の段に書き、失敗したら両方の段に
+    それぞれの行を戻す（「失敗した処理だけ再実行」が今までどおり使える）。"""
+    if not rows:
+        return
+    sub = []
+    _ne_batch(STEP_NE_MAIN, rows, sub, {}, "_merged", on_step)
+    for r in sub:
+        results.append(r)
+        results.append({**r, "ステップ": STEP_NE_PRICE})
+    if sub and sub[-1]["状態"] != "成功":
+        failed["ne_main"] = failed.get("ne_main", []) + [
+            {k: v for k, v in r.items() if k != "baika_tnk"} for r in rows]
+        failed["ne_price"] = failed.get("ne_price", []) + [
+            {"syohin_code": r["syohin_code"], "baika_tnk": r["baika_tnk"]} for r in rows]
+
+
+def merge_ne_rows(ne_main, ne_price):
+    """(本体と売価をまとめた行, 本体だけの行, 売価だけの行)。列の並びは行ごとにそろえる（build_csv の決まり）。"""
+    price_by = {str(p["syohin_code"]).strip().lower(): p for p in ne_price}
+    main_codes = {str(m["syohin_code"]).strip().lower() for m in ne_main}
+    merged, plain = [], []
+    for m in ne_main:
+        p = price_by.get(str(m["syohin_code"]).strip().lower())
+        if p is not None:
+            merged.append({**m, "baika_tnk": p["baika_tnk"]})
+        else:
+            plain.append(m)
+    only_price = [p for p in ne_price if str(p["syohin_code"]).strip().lower() not in main_codes]
+    return merged, plain, only_price
+
+
 def execute(tasks, on_step=None):
     """tasks を順に実行する。返り値: (results, failed)。docstring参照。"""
     results = []
@@ -127,10 +160,13 @@ def execute(tasks, on_step=None):
                                      if str(r["syohin_code"]).strip().lower() in miss_set]
 
     try:
-        run_step(STEP_NE_MAIN, "ne_main", ne_main, results, failed,
-                 lambda: _ne_batch(STEP_NE_MAIN, ne_main, results, failed, "ne_main", on_step))
-        run_step(STEP_NE_PRICE, "ne_price", ne_price, results, failed,
-                 lambda: _ne_batch(STEP_NE_PRICE, ne_price, results, failed, "ne_price", on_step))
+        merged, plain, only_price = merge_ne_rows(ne_main, ne_price)
+        run_step(STEP_NE_MAIN, "ne_main", merged, results, failed,
+                 lambda: _ne_batch_merged(merged, results, failed, on_step))
+        run_step(STEP_NE_MAIN, "ne_main", plain, results, failed,
+                 lambda: _ne_batch(STEP_NE_MAIN, plain, results, failed, "ne_main", on_step))
+        run_step(STEP_NE_PRICE, "ne_price", only_price, results, failed,
+                 lambda: _ne_batch(STEP_NE_PRICE, only_price, results, failed, "ne_price", on_step))
     except ne_client.NEAuthError as e:
         # upload前のトークン読込段階で切れていた場合など（バッチ内でも捕捉するが保険）
         for key, rows in (("ne_main", ne_main), ("ne_price", ne_price)):
