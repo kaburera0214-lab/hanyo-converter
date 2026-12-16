@@ -129,3 +129,19 @@ def test_add_row_uses_the_next_row_number():
     b = AddBudget([_base("1")], [_row("1", "1", "train", "1")])
     out = w.job_add_row({"ops": [{"order_id": "1", "goods_id": "bag", "quantity": 1}]}, b)
     assert out["ok"] and '<receive_order_row_no value="2">' in b.updates[0]["data"]
+
+
+def test_goods_merchandise_set_keeps_items_with_free_stock():
+    """先回り（no_stock）：手元にフリー在庫がある商品は取扱中止にしない。何も送らない。"""
+    sent = []
+
+    class B:
+        used = 0
+
+        def call(self, ep, params):
+            sent.append(ep)
+            return {"data": [{"goods_id": "k1", "goods_merchandise_id": "0", "stock_free_quantity": "2"}]}
+
+    out = w.job_goods_merchandise_set({"items": [{"code": "k1", "value": "1", "expect": "0", "no_stock": True}]}, B())
+    assert out["error"] == "stocked" and out["codes"] == ["k1"]
+    assert not any("upload" in e for e in sent)

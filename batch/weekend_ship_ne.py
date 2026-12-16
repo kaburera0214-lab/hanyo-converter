@@ -1044,8 +1044,11 @@ def job_goods_merchandise_set(job, budget):
     """商品マスタの取扱区分を書き換える。items=[{"code","value","expect"}]（value・expect は 0/1/2）。
     expect（今入っているはずの値）と違う商品が1件でもあれば何も送らない（人が先に直した分を上書きしない）。
     送った後に読み直して返す。仕入先サイトとの照合で、欠品扱いのまま入荷していた・終売なのに欠品扱い、を直す。"""
+    # no_stock=True の商品は、NEのフリー在庫が1以上なら変えない（仕入先が欠品でも、手元の在庫は売れるため。
+    # 欠品 復活の「先回り」＝売れる商品を仕入先の欠品に合わせて取扱中止にするときに使う。2026-12-16）
     items = [{"code": str(i["code"]).strip(), "value": str(i["value"]).strip(),
-              "expect": str(i.get("expect") or "").strip()} for i in job.get("items") or []]
+              "expect": str(i.get("expect") or "").strip(), "no_stock": bool(i.get("no_stock"))}
+             for i in job.get("items") or []]
     if not items or len(items) > 30:
         raise ValueError("items は1〜30件です")
     if any(i["value"] not in MERCHANDISE_IDS or i["expect"] not in MERCHANDISE_IDS for i in items):
@@ -1053,9 +1056,14 @@ def job_goods_merchandise_set(job, budget):
     field = job.get("upload_field") or MERCHANDISE_UPLOAD_FIELD
     codes = [i["code"] for i in items]
 
+    want_stock = any(i["no_stock"] for i in items)
+    free = {}
+
     def read():
-        rows = search_all(budget, "api_v1_master_goods/search", ["goods_id", "goods_merchandise_id"],
-                          {"goods_id-in": ",".join(codes)})
+        fields = ["goods_id", "goods_merchandise_id"] + (["stock_free_quantity"] if want_stock else [])
+        rows = search_all(budget, "api_v1_master_goods/search", fields, {"goods_id-in": ",".join(codes)})
+        if want_stock:
+            free.update({str(r["goods_id"]): float(r.get("stock_free_quantity") or 0) for r in rows})
         return {str(r["goods_id"]): str(r.get("goods_merchandise_id") or "") for r in rows}
 
     before = read()
@@ -1063,6 +1071,9 @@ def job_goods_merchandise_set(job, budget):
     moved = [i["code"] for i in items if i["code"] in before and before[i["code"]] != i["expect"]]
     if missing or moved:
         return {"ok": False, "error": "missing" if missing else "moved", "codes": missing or moved, "before": before}
+    stocked = [i["code"] for i in items if i["no_stock"] and free.get(i["code"], 0) > 0]
+    if stocked:
+        return {"ok": False, "error": "stocked", "codes": stocked, "before": before}
     if job.get("dry_run"):
         return {"ok": True, "dry_run": True, "before": before}
     data = goods.build_csv([{"syohin_code": i["code"], field: i["value"]} for i in items])
