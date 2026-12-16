@@ -591,11 +591,10 @@ def job_holds(job, budget):
     """土日に保留した伝票（受注分類タグ[土日保留]）で、まだ出荷されていないもの。滞留の見張り用。"""
     fields = ["receive_order_id", "receive_order_shop_id", "receive_order_date", "receive_order_order_status_id",
               "receive_order_worker_text", "receive_order_gruoping_tag", "receive_order_last_modified_date"]
-    rows = []
-    for sid in ("2", "20", "40"):
-        rows += search_all(budget, BASE_EP, fields, {"receive_order_order_status_id-eq": sid,
-                                                     "receive_order_cancel_type_id-eq": "0",
-                                                     "receive_order_gruoping_tag-like": "%" + job.get("tag", "土日保留") + "%"})
+    # 状態ごとに3回に分けて検索していたのを1回にまとめた（2026-12-16 NE API の枠の見直し。毎日 3回→1回＝月 約60回減）
+    rows = search_all(budget, BASE_EP, fields, {"receive_order_order_status_id-in": "2,20,40",
+                                                "receive_order_cancel_type_id-eq": "0",
+                                                "receive_order_gruoping_tag-like": "%" + job.get("tag", "土日保留") + "%"})
     return {"ok": True, "orders": rows}
 
 
