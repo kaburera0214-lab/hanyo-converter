@@ -99,10 +99,6 @@ BASE_FIELDS = [
     "receive_order_last_modified_date",
     # 発送方法をまたいで付け替えるときに一緒に直す項目（コードは発送方法ごとに違う。2026-11-19 調査）
     "receive_order_hope_delivery_time_slot_id",
-    # 楽天以外の入金確認：モールで入金済み（Yahoo は注文後10分を過ぎたもの）を確かめた伝票だけ入金済みにする（2026-12-16 ユーザー決定）
-    "receive_order_deposit_type_id",
-    "receive_order_deposit_amount",
-    "receive_order_deposit_date",
     "receive_order_delivery_method_id",
     "receive_order_invoice_id",
     "receive_order_temperature_id",
@@ -136,6 +132,10 @@ UPDATABLE = {
     "receive_order_seal1_id", "receive_order_seal2_id", "receive_order_seal3_id", "receive_order_seal4_id",
     # 個口数（NEに専用の項目が無く、発送伝票備考欄に数字で入れる決まり。Trello「配送サイズ違いまとめ」）
     "receive_order_delivery_cut_form_note",
+    # 楽天以外の入金確認：モールで入金済み（Yahoo は注文後10分を過ぎたもの）を確かめた伝票だけ入金済みにする（2026-12-16 ユーザー決定）
+    "receive_order_deposit_type_id",
+    "receive_order_deposit_amount",
+    "receive_order_deposit_date",
 }
 
 # 送り状に当たる項目の候補（NEのAPI項目名を inspect で確かめる。値はコードなので個人情報ではない）
