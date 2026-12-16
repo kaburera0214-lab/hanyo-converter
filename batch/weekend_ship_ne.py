@@ -948,7 +948,50 @@ def job_dokon_peek(job, budget):
         x["consignee_key"] = hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
         x["purchaser_key"] = hashlib.sha256(norm(r.get("receive_order_purchaser_name")).encode("utf-8")).hexdigest()[:16]
         out.append(x)
-    return {"ok": True, "fields_ng": dead, "orders": out}
+    lines = []
+    if job.get("with_rows") and out:
+        # 同梱の③④（両方とも入荷待ち／両方とも引当済み）を見分けるための明細（2026-12-16〜 同梱の自動化）。CT の伝票があるときだけ1回
+        oids = [str(x["receive_order_id"]) for x in out][:1000]
+        for i in range(0, len(oids), 200):
+            _, part, _ = _alive_fields_ep(budget, ROW_EP, WAIT_ROW_FIELDS,
+                                          {"receive_order_row_receive_order_id-in": ",".join(oids[i:i + 200])})
+            lines += part
+    return {"ok": True, "fields_ng": dead, "orders": out, "rows": lines}
+
+
+BUNDLE_EP = "api_v1_receiveorder_base/bundle"
+
+
+def job_bundle(job, budget):
+    """受注伝票を同梱する（NE API 受注伝票一括同梱。画面の「同梱先候補を検索→実行」と同じ）。
+    jobs: [{"to": 同梱先, "to_last_modified", "from": [{"order_id", "last_modified"}]}]。最終更新日が違う伝票は NE がとばす。
+    試験（dry_run）は NE を呼ばずに形だけ返す。決まり（どの組を同梱するか）は PC 側（weekend-shipping src/dokon.py）が正本"""
+    jobs = job.get("jobs") or []
+    if not jobs:
+        return {"ok": True, "results": []}
+    data = [{"receive_order_id": str(j["to"]), "receive_order_last_modified_date": j["to_last_modified"],
+             "bundles": [{"receive_order_id": str(f["order_id"]), "receive_order_last_modified_date": f["last_modified"]}
+                         for f in j["from"]]} for j in jobs]
+    if job.get("dry_run"):
+        return {"ok": True, "dry_run": True, "results": [{"receive_order_id": d["receive_order_id"], "dry_run": True}
+                                                         for d in data]}
+    out = []
+    for i in range(0, len(data), 100):          # 1回で100組まで（028019）
+        try:
+            res = budget.call(BUNDLE_EP, {"data": json.dumps(data[i:i + 100], ensure_ascii=False),
+                                          "wait_flag": "1", "receive_order_recalculate_flag": "1"})
+        except client.NEAuthError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            for d in data[i:i + 100]:
+                out.append({"receive_order_id": d["receive_order_id"], "ok": False, "error": str(exc)[:300]})
+            continue
+        for r in (res or {}).get("results") or []:
+            out.append({"receive_order_id": str(r.get("receive_order_id")), "ok": True,
+                        "bundled": [str(x) for x in r.get("bundled_receive_order_ids") or []],
+                        "skipped": [str(x) for x in r.get("skipped_receive_order_ids") or []],
+                        "skipped_reasons": r.get("skipped_receive_order_reasons") or []})
+    return {"ok": True, "results": out}
 
 
 UPLOAD_EP = "api_v1_receiveorder_base/upload"
@@ -1309,7 +1352,7 @@ def job_add_row(job, budget):
 
 JOBS = {"stock_adjust": job_stock_adjust, "goods_items": job_goods_items, "goods_item_set": job_goods_item_set, "goods_merchandise_set": job_goods_merchandise_set, "kehin_fukkatsu": job_goods_merchandise_set, "open_rows": job_open_rows, "row_qty": job_row_qty, "add_row": job_add_row, "order_prep": job_order_prep, "order_upload": job_order_upload,
         "ping": job_ping, "snapshot": job_snapshot, "apply": job_apply, "ship": job_ship,
-        "holds": job_holds, "inspect": job_inspect, "fields": job_fields, "csvsrc": job_csvsrc, "history": job_history, "shipped_list": job_shipped_list, "confirm_peek": job_confirm_peek, "wait_reasons": job_wait_reasons, "confirm_stats": job_confirm_stats, "deposit_stats": job_deposit_stats, "yahoo_orders": job_yahoo_orders, "dokon_peek": job_dokon_peek, "unpaid_mall": job_unpaid_mall, "exit": job_exit}
+        "holds": job_holds, "inspect": job_inspect, "fields": job_fields, "csvsrc": job_csvsrc, "history": job_history, "shipped_list": job_shipped_list, "confirm_peek": job_confirm_peek, "wait_reasons": job_wait_reasons, "confirm_stats": job_confirm_stats, "deposit_stats": job_deposit_stats, "yahoo_orders": job_yahoo_orders, "dokon_peek": job_dokon_peek, "bundle": job_bundle, "unpaid_mall": job_unpaid_mall, "exit": job_exit}
 
 
 def run_job(job):
