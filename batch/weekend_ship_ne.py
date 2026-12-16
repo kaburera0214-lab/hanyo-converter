@@ -856,7 +856,14 @@ def job_deposit_stats(job, budget):
               "receive_order_deposit_type_id", "receive_order_deposit_type_name", "receive_order_deposit_date",
               "receive_order_deposit_amount", "receive_order_total_amount",
               "receive_order_send_date", "receive_order_hope_delivery_date", "receive_order_last_modified_date"]
-    _, rows, dead = _alive_fields(budget, fields, {"receive_order_date-gte": since})
+    flt = {"receive_order_date-gte": since}
+    if job.get("shop_ids"):   # 店を絞り、キャンセルの理由を見るための項目も足す（作業用欄・キャンセル区分名・キャンセル日）
+        flt["receive_order_shop_id-in"] = ",".join(str(x) for x in job["shop_ids"])
+        fields += ["receive_order_cancel_type_name", "receive_order_cancel_date", "receive_order_worker_text",
+                   "receive_order_shop_cut_form_id"]
+    if job.get("cancelled_only"):
+        flt["receive_order_cancel_type_id-neq"] = "0"
+    _, rows, dead = _alive_fields(budget, fields, flt)
     try:
         _, shops, _ = _alive_fields_ep(budget, "api_v1_master_shop/search", ["shop_id", "shop_name", "shop_mall_id"], {})
     except Exception as exc:  # noqa: BLE001
