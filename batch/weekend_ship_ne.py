@@ -846,6 +846,24 @@ def job_wait_reasons(job, budget):
     return {"ok": True, "fields_ng": dead + rdead, "orders": rows, "rows": lines}
 
 
+def job_deposit_stats(job, budget):
+    """since 以降の受注の、店舗・支払方法・入金状況・入金日・取込日・出荷日（読むだけ・氏名や住所は取らない）と、
+    店舗の一覧（api_v1_master_shop/search）。楽天以外の手動入金（ルーティン「入金注文の有効化」）が本当に要るかを調べるため。"""
+    since = str(job.get("since") or "2026-11-01")
+    fields = ["receive_order_id", "receive_order_shop_id", "receive_order_date", "receive_order_import_date",
+              "receive_order_order_status_id", "receive_order_cancel_type_id",
+              "receive_order_payment_method_id", "receive_order_payment_method_name",
+              "receive_order_deposit_type_id", "receive_order_deposit_type_name", "receive_order_deposit_date",
+              "receive_order_deposit_amount", "receive_order_total_amount",
+              "receive_order_send_date", "receive_order_hope_delivery_date", "receive_order_last_modified_date"]
+    _, rows, dead = _alive_fields(budget, fields, {"receive_order_date-gte": since})
+    try:
+        _, shops, _ = _alive_fields_ep(budget, "api_v1_master_shop/search", ["shop_id", "shop_name", "shop_mall_id"], {})
+    except Exception as exc:  # noqa: BLE001
+        shops = [{"_error": str(exc)[:200]}]
+    return {"ok": True, "since": since, "fields_ng": dead, "orders": rows, "shops": shops}
+
+
 def job_confirm_stats(job, budget):
     """since 以降の受注の、確認内容ID・作業用欄・店舗・受注状態（読むだけ・氏名や住所は取らない）と、
     確認内容の定義一覧（api_v1_receiveorder_confirm/search）。どの確認待ちが多いかを数えるため。"""
@@ -1253,7 +1271,7 @@ def job_add_row(job, budget):
 
 JOBS = {"stock_adjust": job_stock_adjust, "goods_items": job_goods_items, "goods_item_set": job_goods_item_set, "goods_merchandise_set": job_goods_merchandise_set, "kehin_fukkatsu": job_goods_merchandise_set, "open_rows": job_open_rows, "row_qty": job_row_qty, "add_row": job_add_row, "order_prep": job_order_prep, "order_upload": job_order_upload,
         "ping": job_ping, "snapshot": job_snapshot, "apply": job_apply, "ship": job_ship,
-        "holds": job_holds, "inspect": job_inspect, "fields": job_fields, "csvsrc": job_csvsrc, "history": job_history, "shipped_list": job_shipped_list, "confirm_peek": job_confirm_peek, "wait_reasons": job_wait_reasons, "confirm_stats": job_confirm_stats, "dokon_peek": job_dokon_peek, "exit": job_exit}
+        "holds": job_holds, "inspect": job_inspect, "fields": job_fields, "csvsrc": job_csvsrc, "history": job_history, "shipped_list": job_shipped_list, "confirm_peek": job_confirm_peek, "wait_reasons": job_wait_reasons, "confirm_stats": job_confirm_stats, "deposit_stats": job_deposit_stats, "dokon_peek": job_dokon_peek, "exit": job_exit}
 
 
 def run_job(job):
