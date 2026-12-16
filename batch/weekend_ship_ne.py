@@ -99,6 +99,10 @@ BASE_FIELDS = [
     "receive_order_last_modified_date",
     # 発送方法をまたいで付け替えるときに一緒に直す項目（コードは発送方法ごとに違う。2026-11-19 調査）
     "receive_order_hope_delivery_time_slot_id",
+    # 楽天以外の入金確認：モールで入金済み（Yahoo は注文後10分を過ぎたもの）を確かめた伝票だけ入金済みにする（2026-12-16 ユーザー決定）
+    "receive_order_deposit_type_id",
+    "receive_order_deposit_amount",
+    "receive_order_deposit_date",
     "receive_order_delivery_method_id",
     "receive_order_invoice_id",
     "receive_order_temperature_id",
@@ -902,6 +906,20 @@ def job_confirm_stats(job, budget):
     return {"ok": True, "since": since, "fields_ng": dead, "orders": rows, "confirm_master": master}
 
 
+def job_unpaid_mall(job, budget):
+    """起票前・起票済みのうち未入金で、キャンセルでない伝票（店を絞る。読むだけ）。
+    モール側の入金状況を確かめるための、モールの注文番号（shop_cut_form_id）と合計を返す。"""
+    fields = ["receive_order_id", "receive_order_shop_id", "receive_order_shop_cut_form_id", "receive_order_date",
+              "receive_order_order_status_id", "receive_order_payment_method_name", "receive_order_deposit_type_id",
+              "receive_order_total_amount", "receive_order_last_modified_date"]
+    flt = {"receive_order_deposit_type_id-eq": "0", "receive_order_cancel_type_id-eq": "0",
+           "receive_order_order_status_id-in": "1,2"}
+    if job.get("shop_ids"):
+        flt["receive_order_shop_id-in"] = ",".join(str(x) for x in job["shop_ids"])
+    _, rows, dead = _alive_fields(budget, fields, flt)
+    return {"ok": True, "fields_ng": dead, "orders": rows}
+
+
 def job_dokon_peek(job, budget):
     """「同梱可能な受注が存在します」（確認内容CT）が付いた起票済みの伝票（読むだけ）。
     同じお客様の組を見分けるため、届け先（氏名・郵便番号・住所・電話）と購入者は、ここでハッシュにしてから返す
@@ -1292,7 +1310,7 @@ def job_add_row(job, budget):
 
 JOBS = {"stock_adjust": job_stock_adjust, "goods_items": job_goods_items, "goods_item_set": job_goods_item_set, "goods_merchandise_set": job_goods_merchandise_set, "kehin_fukkatsu": job_goods_merchandise_set, "open_rows": job_open_rows, "row_qty": job_row_qty, "add_row": job_add_row, "order_prep": job_order_prep, "order_upload": job_order_upload,
         "ping": job_ping, "snapshot": job_snapshot, "apply": job_apply, "ship": job_ship,
-        "holds": job_holds, "inspect": job_inspect, "fields": job_fields, "csvsrc": job_csvsrc, "history": job_history, "shipped_list": job_shipped_list, "confirm_peek": job_confirm_peek, "wait_reasons": job_wait_reasons, "confirm_stats": job_confirm_stats, "deposit_stats": job_deposit_stats, "yahoo_orders": job_yahoo_orders, "dokon_peek": job_dokon_peek, "exit": job_exit}
+        "holds": job_holds, "inspect": job_inspect, "fields": job_fields, "csvsrc": job_csvsrc, "history": job_history, "shipped_list": job_shipped_list, "confirm_peek": job_confirm_peek, "wait_reasons": job_wait_reasons, "confirm_stats": job_confirm_stats, "deposit_stats": job_deposit_stats, "yahoo_orders": job_yahoo_orders, "dokon_peek": job_dokon_peek, "unpaid_mall": job_unpaid_mall, "exit": job_exit}
 
 
 def run_job(job):
