@@ -61,6 +61,9 @@ jobs:
           NE_CLIENT_ID: ${{ secrets.NE_CLIENT_ID }}
           NE_CLIENT_SECRET: ${{ secrets.NE_CLIENT_SECRET }}
           CHATWORK_API_TOKEN: ${{ secrets.CHATWORK_API_TOKEN }}
+          YAHOO_CLIENT_ID: ${{ secrets.YAHOO_CLIENT_ID }}
+          YAHOO_CLIENT_SECRET: ${{ secrets.YAHOO_CLIENT_SECRET }}
+          YAHOO_SELLER_ID: ${{ secrets.YAHOO_SELLER_ID }}
           IN_MODE: ${{ inputs.mode }}
           IN_UNTIL: ${{ inputs.until }}
           IN_FORCE: ${{ inputs.force }}
