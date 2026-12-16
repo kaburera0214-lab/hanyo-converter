@@ -1038,6 +1038,7 @@ def job_goods_item_set(job, budget):
 MERCHANDISE_IDS = ("0", "1", "2")
 # 商品マスタアップロードCSVで取扱区分を書く列名（NE商品一括登録の英語フィールド名）
 MERCHANDISE_UPLOAD_FIELD = "toriatukai_kbn"
+MERCHANDISE_BULK_MAX = 2000
 
 
 def job_goods_merchandise_set(job, budget):
@@ -1049,8 +1050,11 @@ def job_goods_merchandise_set(job, budget):
     items = [{"code": str(i["code"]).strip(), "value": str(i["value"]).strip(),
               "expect": str(i.get("expect") or "").strip(), "no_stock": bool(i.get("no_stock"))}
              for i in job.get("items") or []]
-    if not items or len(items) > 30:
-        raise ValueError("items は1〜30件です")
+    # bulk=True は在庫表をまとめて読む仕入先の分（アーテック等）。1回のアップロードにまとめてNE APIの回数を抑える
+    # （読むのは200件ずつ。2026-12-16）
+    cap = MERCHANDISE_BULK_MAX if job.get("bulk") else 30
+    if not items or len(items) > cap:
+        raise ValueError("items は1〜{}件です".format(cap))
     if any(i["value"] not in MERCHANDISE_IDS or i["expect"] not in MERCHANDISE_IDS for i in items):
         raise ValueError("value・expect は 0/1/2 です")
     field = job.get("upload_field") or MERCHANDISE_UPLOAD_FIELD
@@ -1061,7 +1065,9 @@ def job_goods_merchandise_set(job, budget):
 
     def read():
         fields = ["goods_id", "goods_merchandise_id"] + (["stock_free_quantity"] if want_stock else [])
-        rows = search_all(budget, "api_v1_master_goods/search", fields, {"goods_id-in": ",".join(codes)})
+        rows = []
+        for k in range(0, len(codes), 200):
+            rows += search_all(budget, "api_v1_master_goods/search", fields, {"goods_id-in": ",".join(codes[k:k + 200])})
         if want_stock:
             free.update({str(r["goods_id"]): float(r.get("stock_free_quantity") or 0) for r in rows})
         return {str(r["goods_id"]): str(r.get("goods_merchandise_id") or "") for r in rows}
