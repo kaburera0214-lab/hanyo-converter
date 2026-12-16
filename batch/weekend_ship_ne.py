@@ -948,6 +948,26 @@ def job_dokon_peek(job, budget):
         x["consignee_key"] = hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
         x["purchaser_key"] = hashlib.sha256(norm(r.get("receive_order_purchaser_name")).encode("utf-8")).hexdigest()[:16]
         out.append(x)
+    groups_ne = None
+    if job.get("with_rows") and out:
+        # 起票済みの中に相手がいない伝票は、NE の同梱候補グループ取得で相手（印刷待ち・印刷済みにいることがある）を探す
+        # （2026-12-16〜。202520 が「相手が見つからない」で2日続けて残った）。相手がいない日は呼ばない
+        cnt = {}
+        for x in out:
+            cnt[(x.get("receive_order_shop_id"), x["consignee_key"])] = cnt.get((x.get("receive_order_shop_id"), x["consignee_key"]), 0) + 1
+        singles = [str(x["receive_order_id"]) for x in out if cnt[(x.get("receive_order_shop_id"), x["consignee_key"])] < 2]
+        if singles:
+            res = budget.call("api_v1_receiveorder_base/bundle_candidate_groups",
+                              {"target_receive_order_ids": ",".join(singles[:1000]), "wait_flag": "1"})
+            groups_ne = [[str(i) for i in g] for g in (res or {}).get("groups") or []]
+            have = {str(x["receive_order_id"]) for x in out}
+            more = sorted({i for g in groups_ne for i in g} - have)
+            if more:
+                _, extra, _ = _alive_fields(budget, fields, {"receive_order_id-in": ",".join(more[:1000])})
+                for r in extra:
+                    x = {k: v for k, v in r.items() if "consignee" not in k and "purchaser" not in k}
+                    x["consignee_key"], x["partner"] = "", True
+                    out.append(x)
     lines = []
     if job.get("with_rows") and out:
         # 同梱の③④（両方とも入荷待ち／両方とも引当済み）を見分けるための明細（2026-12-16〜 同梱の自動化）。CT の伝票があるときだけ1回
@@ -956,7 +976,7 @@ def job_dokon_peek(job, budget):
             _, part, _ = _alive_fields_ep(budget, ROW_EP, WAIT_ROW_FIELDS,
                                           {"receive_order_row_receive_order_id-in": ",".join(oids[i:i + 200])})
             lines += part
-    return {"ok": True, "fields_ng": dead, "orders": out, "rows": lines}
+    return {"ok": True, "fields_ng": dead, "orders": out, "rows": lines, "bundle_groups": groups_ne}
 
 
 BUNDLE_EP = "api_v1_receiveorder_base/bundle"
