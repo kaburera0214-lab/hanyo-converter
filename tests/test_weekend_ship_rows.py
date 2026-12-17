@@ -154,7 +154,7 @@ def test_goods_register_never_overwrites_existing_code():
         def call(self, ep, params=None):
             calls.append(ep)
             return {"data": [{"goods_id": "x1", "goods_name": "既存"}]}
-    out = w.job_goods_register({"items": [{"syohin_code": "x1", "syohin_name": "新"}]}, B())
+    out = w.job_goods_register({"items": [{"syohin_code": "x1", "syohin_name": "新", "baika_tnk": "100"}]}, B())
     assert not out["ok"] and out["error"] == "exists"
     assert "api_v1_master_goods/upload" not in calls
 
@@ -162,3 +162,8 @@ def test_goods_register_never_overwrites_existing_code():
 def test_goods_register_rejects_blank_name():
     with pytest.raises(ValueError):
         w.job_goods_register({"items": [{"syohin_code": "x1", "syohin_name": ""}]}, None)
+
+
+def test_goods_register_requires_selling_price():
+    with pytest.raises(ValueError):
+        w.job_goods_register({"items": [{"syohin_code": "x1", "syohin_name": "新"}]}, None)

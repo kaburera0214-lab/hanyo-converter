@@ -1157,19 +1157,22 @@ def job_goods_item_set(job, budget):
 # 列名は公式の upload のサンプル見出し（developer.next-engine.com/api/api_v1_master_goods/upload・2026-12-17 確認）。
 # 区分・在庫数は送らない（区分はNEの既定＝通常・取扱中。在庫は入荷のときに stock_adjust で入れる）。
 REGISTER_FIELDS = {"syohin_code": "goods_id", "syohin_name": "goods_name", "jan_code": "goods_jan_code",
-                   "sire_code": "goods_supplier_id", "genka_tnk": "goods_cost_price", "org1": "goods_1_item"}
+                   "sire_code": "goods_supplier_id", "genka_tnk": "goods_cost_price", "baika_tnk": "goods_selling_price",
+                   "org1": "goods_1_item"}
+# NEが登録時に必須とする列（2026-12-17 実際に送って「売価は必須です」で弾かれた）
+REGISTER_REQUIRED = ("syohin_code", "syohin_name", "baika_tnk")
 REGISTER_MAX = 30
 
 
 def job_goods_register(job, budget):
-    """新しい商品を商品マスタに登録する。items=[{syohin_code, syohin_name, jan_code, sire_code, genka_tnk, org1}]。
+    """新しい商品を商品マスタに登録する。items=[{syohin_code, syohin_name, jan_code, sire_code, genka_tnk, baika_tnk, org1}]。
     すでにNEにある商品コードが1件でもあれば何も送らない（既存の商品を上書きしない）。送った後に読み直して返す。"""
     items = [{k: str(i.get(k) or "").strip() for k in REGISTER_FIELDS} for i in job.get("items") or []]
     if not items or len(items) > REGISTER_MAX:
         raise ValueError("items は1〜{}件です".format(REGISTER_MAX))
     for i in items:
-        if not i["syohin_code"] or not i["syohin_name"]:
-            raise ValueError("syohin_code・syohin_name は空にできません")
+        if any(not i[k] for k in REGISTER_REQUIRED):
+            raise ValueError("{} は空にできません".format("・".join(REGISTER_REQUIRED)))
     codes = [i["syohin_code"] for i in items]
     if len(set(codes)) != len(codes):
         raise ValueError("商品コードが重なっています")
