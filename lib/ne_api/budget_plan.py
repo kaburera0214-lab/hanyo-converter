@@ -117,6 +117,7 @@ ONEOFF = {
     "土日祝出荷:goods_cost_set": "商品マスタの原価の書き込み（依頼）",
     "土日祝出荷:yahoo_item_peek": "Yahoo の商品を読む（NE API は使わない）",
     "土日祝出荷:yahoo_new_item": "Yahoo への新規出品（NE API は使わない）",
+    "土日祝出荷:yahoo_upload_results": "Yahoo の商品CSVの取り込み結果を読む（NE API は使わない）",
     "土日祝出荷:goods_type_set": "商品マスタの商品区分の書き込み（依頼・欠品 復活の【P】の見張りで受発注を通常に直すとき。年に数回の見込み）",
 }
 

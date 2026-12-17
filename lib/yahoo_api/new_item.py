@@ -115,3 +115,29 @@ def peek(code):
         if v and k not in out:
             out[k] = v[:2000]
     return out
+
+
+def upload_results(limit=3):
+    """商品CSV（file_type=2）の取り込み結果を新しい順に読む（読むだけ）。
+    uploadItemFile は受け付けたら OK を返すだけで、行ごとのエラーはここでしか分からない（2026-12-17 実際に
+    OK のあと商品が現れなかった）。dataCheckHistorySummary → dataCheckHistoryDetail（error_type=0 全部）。"""
+    import xml.etree.ElementTree as ET
+    seller = client.seller_id()
+    h = {"Authorization": f"Bearer {client.access_token()}"}
+
+    def rows(path, params):
+        category_repair._rate_limit(path)
+        res = requests.get(f"{_base()}/{path}", headers=h, params={"seller_id": seller, **params}, timeout=TIMEOUT)
+        if res.status_code >= 400:
+            raise client.YahooError(f"{path} HTTP {res.status_code}: {client.decode(res)[:300]}")
+        out = []
+        for r in ET.fromstring(client.decode(res)).iter():
+            if r.tag.split("}")[-1] == "Result":
+                out.append({c.tag.split("}")[-1]: (c.text or "").strip() for c in r})
+        return out
+
+    checks = rows("dataCheckHistorySummary", {"file_type": 2, "start": 1, "results": limit})
+    for c in checks:
+        if c.get("CheckId") and c.get("ErrorNum") not in ("", "0"):
+            c["errors"] = rows("dataCheckHistoryDetail", {"check_id": c["CheckId"], "error_type": 0, "start": 1, "results": 50})
+    return checks
