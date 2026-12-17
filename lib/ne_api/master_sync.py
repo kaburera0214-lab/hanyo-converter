@@ -57,6 +57,9 @@ KUBUN_FIELD_MAP = {
     "goods_merchandise_id": "取扱区分ID",
     "goods_merchandise_name": "取扱区分",
     "goods_supplier_id": "仕入先コード",
+    # 2026-12-17〜 型番（仕入先の品番）。欠品 復活が仕入先の在庫表と品番で照合する（JAN の無い・違う商品がある）。
+    # 項目名は NE API の商品マスタの項目一覧どおりの推測。通らなければ check_stock_fields が外す（列が出ないだけ）
+    "goods_model_number": "型番",
 }
 KUBUN_ORDER = list(KUBUN_FIELD_MAP.values())
 OPTIONAL_FIELD_MAP = {**STOCK_FIELD_MAP, **KUBUN_FIELD_MAP}
