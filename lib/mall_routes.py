@@ -28,6 +28,7 @@ RMS_UI = "rms_ui"    # 人がモールの管理画面で直接直す
 # 入荷登録の画面に「クーポンは手動です」と出ても意味が無い（かえって読み飛ばされる）。
 RECEIVING = "receiving"    # 入荷登録・価格改定（hanyo-converter の画面）
 PROMO = "promo"            # 施策の実行（EC 施策デスクが GO で走らせる）
+LISTING = "listing"        # 新しい商品の出品（2026-12-17〜）
 
 
 class Route:
@@ -101,6 +102,16 @@ ROUTES = [
                "（反映は非同期なので、getItemで読み直して確認します）。",
           api_symbol="lib.yahoo_api.item_upload:upload_field_specified",
           checked="2026-09-10",
+          source="https://developer.yahoo.co.jp/webapi/shopping/uploadItemFile.html"),
+
+    # ══ 出品の経路（scope=LISTING・2026-12-17〜）══════════════════════
+    # 本人の決まり：楽天にあって Yahoo に無い商品は登録する（ページの調整は全モールでそろえる）。
+    # type=1（追加）は同じコードがあると書かなかった欄を消すので、getItem で「無い」と確かめてから送る。
+    Route("Yahoo", "new_item", "新しい商品の出品",
+          API, "uploadItemFile（追加）で登録し、reservePublishで反映予約します（コードが Yahoo に無いと確かめてから送り、"
+               "getItemで読み直して確認します）。",
+          api_symbol="lib.yahoo_api.new_item:add_new",
+          checked="2026-12-17", scope=LISTING,
           source="https://developer.yahoo.co.jp/webapi/shopping/uploadItemFile.html"),
 
     # ══ 施策の経路（scope=PROMO）══════════════════════════════════

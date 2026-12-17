@@ -172,3 +172,24 @@ def test_upload_type_is_field_specified_only():
     body = source.split('"""', 2)[2]
     assert '"type": str(TYPE_FIELD_SPECIFIED)' in body, \
         "typeは定数TYPE_FIELD_SPECIFIED（=4 項目指定）以外を渡さないこと"
+
+
+def test_new_item_checks_absence_before_add():
+    """新規出品は type=1（追加）だけで、送る前に必ず「コードが無い」ことを確かめる（2026-12-17）。
+    type=1 は同じコードがあると書かなかった欄を消す。type=2（全入れ替え）はどこにも書かない。"""
+    from lib.yahoo_api import new_item
+
+    assert new_item.TYPE_ADD == 1
+    src = io.open(os.path.join(ROOT, "lib", "yahoo_api", "new_item.py"), encoding="utf-8").read()
+    body = src.split('"""', 2)[2]
+    add = body[body.index("def add_new"):body.index("def peek")]
+    assert add.index("ensure_absent(") < add.index("uploadItemFile"), "送る前に ensure_absent を呼ぶこと"
+    assert '"type": str(TYPE_ADD)' in add
+    assert "type=2" not in body.replace("type=2（上書き）", "")
+
+
+def test_new_item_options_format():
+    from lib.yahoo_api import new_item
+    opts, sub = new_item.options_and_subcodes("種類", [("A・B", "x-01"), ("C・D", "x-02")])
+    assert opts == "種類 A・B C・D\n\n"
+    assert sub == "種類:A・B=x-01&種類:C・D=x-02"

@@ -874,6 +874,36 @@ def job_deposit_stats(job, budget):
     return {"ok": True, "since": since, "fields_ng": dead, "orders": rows, "shops": shops}
 
 
+def job_yahoo_item_peek(job, budget):
+    """Yahoo の既存の商品を getItem で読む（読むだけ・NE API は使わない）。新規出品の手本の確かめ用。codes は5件まで。"""
+    from lib.yahoo_api import new_item
+    codes = [str(c).strip() for c in job.get("codes") or []][:5]
+    try:
+        return {"ok": True, "items": [new_item.peek(c) for c in codes]}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": f"{type(exc).__name__}: {str(exc)[:400]}"}
+
+
+def job_yahoo_new_item(job, budget):
+    """Yahoo に新しい商品を1つ出品する（lib/yahoo_api/new_item・type=1 追加。コードが無いことを確かめてから）。
+    item=COLUMNS の dict。dry_run なら送らずに確かめだけ。publish=True で反映予約し、getItem で読み直して返す。"""
+    from lib.yahoo_api import items as yitems, new_item
+    item = dict(job.get("item") or {})
+    try:
+        res = new_item.add_new(item, dry_run=bool(job.get("dry_run")))
+    except new_item.AlreadyExists as exc:
+        return {"ok": False, "error": "exists", "detail": str(exc)}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": f"{type(exc).__name__}: {str(exc)[:400]}"}
+    if not res["ok"] or res.get("dry_run") or not job.get("publish"):
+        return res
+    time.sleep(20)
+    pub = yitems.reserve_publish_retry()
+    time.sleep(10)
+    got = new_item.peek(item["code"])
+    return {**res, "publish": str(pub)[:300], "after": {k: got.get(k) for k in ("Name", "Price", "Display", "Path", "ProductCategory", "SubCodes", "error") if k in got}}
+
+
 def job_yahoo_orders(job, budget):
     """Yahoo 注文API（orderList）で、直近 days 日の注文の入金ステータスを読む（読むだけ・NE API は使わない）。
     order_ids を渡せばその注文番号だけを返す。氏名・住所・金額は取らない。"""
@@ -1534,7 +1564,7 @@ def job_add_row(job, budget):
 
 JOBS = {"stock_adjust": job_stock_adjust, "goods_items": job_goods_items, "goods_item_set": job_goods_item_set, "goods_merchandise_set": job_goods_merchandise_set, "goods_register": job_goods_register, "goods_type_set": job_goods_type_set, "goods_cost_set": job_goods_cost_set, "kehin_fukkatsu": job_goods_merchandise_set, "open_rows": job_open_rows, "row_qty": job_row_qty, "add_row": job_add_row, "order_prep": job_order_prep, "order_upload": job_order_upload,
         "ping": job_ping, "snapshot": job_snapshot, "apply": job_apply, "ship": job_ship,
-        "holds": job_holds, "inspect": job_inspect, "fields": job_fields, "csvsrc": job_csvsrc, "history": job_history, "shipped_list": job_shipped_list, "confirm_peek": job_confirm_peek, "wait_reasons": job_wait_reasons, "confirm_stats": job_confirm_stats, "deposit_stats": job_deposit_stats, "yahoo_orders": job_yahoo_orders, "dokon_peek": job_dokon_peek, "bundle": job_bundle, "unpaid_mall": job_unpaid_mall, "exit": job_exit}
+        "holds": job_holds, "inspect": job_inspect, "fields": job_fields, "csvsrc": job_csvsrc, "history": job_history, "shipped_list": job_shipped_list, "confirm_peek": job_confirm_peek, "wait_reasons": job_wait_reasons, "confirm_stats": job_confirm_stats, "deposit_stats": job_deposit_stats, "yahoo_orders": job_yahoo_orders, "yahoo_item_peek": job_yahoo_item_peek, "yahoo_new_item": job_yahoo_new_item, "dokon_peek": job_dokon_peek, "bundle": job_bundle, "unpaid_mall": job_unpaid_mall, "exit": job_exit}
 
 
 def run_job(job):
