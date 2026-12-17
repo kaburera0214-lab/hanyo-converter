@@ -32,7 +32,7 @@ TYPE_ADD = 1          # 追加。コードが無いと確かめた商品にだ�
 # 列名を間違えると全件弾かれる（U-004-0020）。追加するときは公式の項目表で確かめる。
 COLUMNS = ["path", "name", "code", "price", "product-category", "headline", "caption", "explanation",
            "jan", "options", "sub-code", "item-image-urls", "postage-set", "lead-time-instock",
-           "lead-time-outstock", "taxable", "display"]
+           "lead-time-outstock", "taxable", "delivery", "display"]
 REQUIRED = ("path", "name", "code", "price", "product-category")
 
 
