@@ -14,7 +14,7 @@
   - NE で区分を決められない商品は触らない
 入力は Drive の最新 yahoo_leadtime_*.csv（yahoo-leadtime-dump）・master_auto_*.csv・setgoods_auto_*.csv。
 
-項目指定アップロードは CSV に書いた列（code・display）だけを変える。editItem / type=2 は使わない（使用禁止）。
+項目指定アップロードは CSV に書いた列（code・display）だけを変える。商品登録API（送らなかった項目を初期値で上書きする）と uploadItemFile の上書き（type=2）は使わない（使用禁止。CLAUDE.md）。
 公開リポジトリなので、商品コードはログに出さない。送った一覧は Drive に yahoo_hide_haiban_YYYYMMDD_NNN.csv で残す。
 """
 import argparse
