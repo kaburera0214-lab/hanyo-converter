@@ -835,10 +835,11 @@ WAIT_ROW_FIELDS = ["receive_order_row_receive_order_id", "receive_order_row_no",
 
 
 def job_wait_reasons(job, budget):
-    """起票済み（または order_ids の）伝票の、入金・引当・印刷指示日・確認の状態（読むだけ・氏名や住所は取らない）。"""
+    """起票済み（または order_ids の）伝票の、入金・引当・印刷指示日・確認の状態（読むだけ・氏名や住所は取らない）。
+    status で受注状態を足せる（例 "0,1,2"：取込情報不足・新規受付も一緒に読む。呼び出し回数は増えない）。"""
     ids = [str(x) for x in job.get("order_ids") or []]
     flt = ({"receive_order_id-in": ",".join(ids)} if ids else
-           {"receive_order_order_status_id-eq": "2", "receive_order_cancel_type_id-eq": "0"})
+           {"receive_order_order_status_id-in": str(job.get("status") or "2"), "receive_order_cancel_type_id-eq": "0"})
     alive, rows, dead = _alive_fields(budget, WAIT_FIELDS, flt)
     oids = [str(r["receive_order_id"]) for r in rows][:1000]
     lines, rdead = [], []
