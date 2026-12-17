@@ -1222,29 +1222,36 @@ def job_goods_register(job, budget):
 GOODS_TYPE_IDS = ("0", "20")
 
 
-def job_goods_type_set(job, budget):
-    """商品マスタの商品区分を書き換える。items=[{"code","value","expect"}]（value・expect は 0/20・30件まで）。
+def _master_field_set(job, budget, api_field, csv_col, check):
+    """商品マスタの1項目を書き換える共通の作り。items=[{"code","value","expect"}]（30件まで）。
     expect と違う商品が1件でもあれば何も送らない。送った後に読み直して返す。"""
     items = [{"code": str(i["code"]).strip(), "value": str(i["value"]).strip(),
               "expect": str(i.get("expect") or "").strip()} for i in job.get("items") or []]
     if not items or len(items) > 30:
         raise ValueError("items は1〜30件です")
-    if any(i["value"] not in GOODS_TYPE_IDS or i["expect"] not in GOODS_TYPE_IDS for i in items):
-        raise ValueError("value・expect は 0/20 です")
+    for i in items:
+        check(i["value"])
+        check(i["expect"])
     codes = [i["code"] for i in items]
 
     def read():
-        rows = search_all(budget, "api_v1_master_goods/search", ["goods_id", "goods_type_id"], {"goods_id-in": ",".join(codes)})
-        return {str(r["goods_id"]): str(r.get("goods_type_id") or "") for r in rows}
+        rows = search_all(budget, "api_v1_master_goods/search", ["goods_id", api_field], {"goods_id-in": ",".join(codes)})
+        return {str(r["goods_id"]): str(r.get(api_field) or "") for r in rows}
+
+    def same(a, b):
+        try:
+            return float(a) == float(b)
+        except ValueError:
+            return a == b
 
     before = read()
     missing = [c for c in codes if c not in before]
-    moved = [i["code"] for i in items if i["code"] in before and before[i["code"]] != i["expect"]]
+    moved = [i["code"] for i in items if i["code"] in before and not same(before[i["code"]], i["expect"])]
     if missing or moved:
         return {"ok": False, "error": "missing" if missing else "moved", "codes": missing or moved, "before": before}
     if job.get("dry_run"):
         return {"ok": True, "dry_run": True, "before": before}
-    data = goods.build_csv([{"syohin_code": i["code"], "syohin_kbn": i["value"]} for i in items])
+    data = goods.build_csv([{"syohin_code": i["code"], csv_col: i["value"]} for i in items])
     res = budget.call("api_v1_master_goods/upload", {"data_type": "csv", "data": data, "wait_flag": "1"})
     que, last = str(res.get("que_id") or ""), {}
     for _ in range(20):
@@ -1255,9 +1262,33 @@ def job_goods_type_set(job, budget):
             break
     after = read()
     results = [{"code": i["code"], "before": before[i["code"]], "after": after.get(i["code"]),
-                "ok": after.get(i["code"]) == i["value"]} for i in items]
+                "ok": same(after.get(i["code"], ""), i["value"])} for i in items]
     return {"ok": str(last.get("que_status_id")) == "2" and all(r["ok"] for r in results),
             "que_id": que, "que": last, "results": results}
+
+
+def _check_type(v):
+    if v not in GOODS_TYPE_IDS:
+        raise ValueError("value・expect は 0/20 です")
+
+
+def _check_cost(v):
+    try:
+        ok = 0 <= float(v) < 10_000_000
+    except ValueError:
+        ok = False
+    if not ok:
+        raise ValueError("原価は0以上の数です")
+
+
+def job_goods_type_set(job, budget):
+    """商品区分（goods_type_id）を書き換える。value・expect は 0/20。書く列は商品一括登録の syohin_kbn"""
+    return _master_field_set(job, budget, "goods_type_id", "syohin_kbn", _check_type)
+
+
+def job_goods_cost_set(job, budget):
+    """原価（goods_cost_price・税抜）を書き換える。書く列は商品一括登録の genka_tnk（2026-12-17 追加）"""
+    return _master_field_set(job, budget, "goods_cost_price", "genka_tnk", _check_cost)
 
 
 # 取扱区分（goods_merchandise_id）。0=取扱中 / 1=取扱中止 / 2=ﾒｰｶｰ取扱中止（master_sync の実データで確認）
@@ -1501,7 +1532,7 @@ def job_add_row(job, budget):
     return {"ok": all(r["ok"] for r in results), "results": results, "rows_after": after}
 
 
-JOBS = {"stock_adjust": job_stock_adjust, "goods_items": job_goods_items, "goods_item_set": job_goods_item_set, "goods_merchandise_set": job_goods_merchandise_set, "goods_register": job_goods_register, "goods_type_set": job_goods_type_set, "kehin_fukkatsu": job_goods_merchandise_set, "open_rows": job_open_rows, "row_qty": job_row_qty, "add_row": job_add_row, "order_prep": job_order_prep, "order_upload": job_order_upload,
+JOBS = {"stock_adjust": job_stock_adjust, "goods_items": job_goods_items, "goods_item_set": job_goods_item_set, "goods_merchandise_set": job_goods_merchandise_set, "goods_register": job_goods_register, "goods_type_set": job_goods_type_set, "goods_cost_set": job_goods_cost_set, "kehin_fukkatsu": job_goods_merchandise_set, "open_rows": job_open_rows, "row_qty": job_row_qty, "add_row": job_add_row, "order_prep": job_order_prep, "order_upload": job_order_upload,
         "ping": job_ping, "snapshot": job_snapshot, "apply": job_apply, "ship": job_ship,
         "holds": job_holds, "inspect": job_inspect, "fields": job_fields, "csvsrc": job_csvsrc, "history": job_history, "shipped_list": job_shipped_list, "confirm_peek": job_confirm_peek, "wait_reasons": job_wait_reasons, "confirm_stats": job_confirm_stats, "deposit_stats": job_deposit_stats, "yahoo_orders": job_yahoo_orders, "dokon_peek": job_dokon_peek, "bundle": job_bundle, "unpaid_mall": job_unpaid_mall, "exit": job_exit}
 

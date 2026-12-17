@@ -203,3 +203,15 @@ def test_goods_merchandise_set_with_type_sends_both_columns(monkeypatch):
     assert "syohin_kbn" in sent[0] and "a1,20,0" in sent[0] and "a2,20,0" in sent[0]
     moved = w.job_goods_merchandise_set({"items": [{"code": "a2", "expect": "0", "value": "1", "type_expect": "0", "type_value": "0"}]}, B())
     assert moved["error"] == "moved"
+
+
+def test_goods_cost_set_stops_when_value_moved():
+    calls = []
+
+    class B:
+        def call(self, ep, params=None):
+            calls.append(ep)
+            return {"data": [{"goods_id": "t1", "goods_cost_price": "1900.00"}]}
+    out = w.job_goods_cost_set({"items": [{"code": "t1", "value": "1984", "expect": "1885"}]}, B())
+    assert not out["ok"] and out["error"] == "moved"
+    assert "api_v1_master_goods/upload" not in calls
