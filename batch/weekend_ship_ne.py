@@ -118,6 +118,10 @@ ROW_FIELDS = [
 # update で書いてよい項目（これ以外は受け付けない＝PC側の間違いで別の項目を壊さない）
 UPDATABLE = {
     "receive_order_confirm_check_id",
+    # 沖縄あての送料加算（土日祝出荷 src/ritou.py・2026-12-17）。発送代を変えたら金額系の再計算フラグも送る
+    # （NE API：再計算フラグ 1 で商品計・税金・総合計を計算し直す）
+    "receive_order_delivery_fee_amount",
+    "receive_order_recalculate_flag",
     "receive_order_delivery_id",
     "receive_order_send_plan_date",
     "receive_order_worker_text",
