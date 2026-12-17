@@ -145,3 +145,20 @@ def test_goods_merchandise_set_keeps_items_with_free_stock():
     out = w.job_goods_merchandise_set({"items": [{"code": "k1", "value": "1", "expect": "0", "no_stock": True}]}, B())
     assert out["error"] == "stocked" and out["codes"] == ["k1"]
     assert not any("upload" in e for e in sent)
+
+
+def test_goods_register_never_overwrites_existing_code():
+    calls = []
+
+    class B:
+        def call(self, ep, params=None):
+            calls.append(ep)
+            return {"data": [{"goods_id": "x1", "goods_name": "既存"}]}
+    out = w.job_goods_register({"items": [{"syohin_code": "x1", "syohin_name": "新"}]}, B())
+    assert not out["ok"] and out["error"] == "exists"
+    assert "api_v1_master_goods/upload" not in calls
+
+
+def test_goods_register_rejects_blank_name():
+    with pytest.raises(ValueError):
+        w.job_goods_register({"items": [{"syohin_code": "x1", "syohin_name": ""}]}, None)

@@ -1153,6 +1153,68 @@ def job_goods_item_set(job, budget):
             "que_id": que, "que": last, "results": results}
 
 
+# 新しい商品の登録で送ってよい列（NE商品一括登録の英語フィールド名 → 読み直すときの search の名前）。
+# 列名は公式の upload のサンプル見出し（developer.next-engine.com/api/api_v1_master_goods/upload・2026-12-17 確認）。
+# 区分・在庫数は送らない（区分はNEの既定＝通常・取扱中。在庫は入荷のときに stock_adjust で入れる）。
+REGISTER_FIELDS = {"syohin_code": "goods_id", "syohin_name": "goods_name", "jan_code": "goods_jan_code",
+                   "sire_code": "goods_supplier_id", "genka_tnk": "goods_cost_price", "org1": "goods_1_item"}
+REGISTER_MAX = 30
+
+
+def job_goods_register(job, budget):
+    """新しい商品を商品マスタに登録する。items=[{syohin_code, syohin_name, jan_code, sire_code, genka_tnk, org1}]。
+    すでにNEにある商品コードが1件でもあれば何も送らない（既存の商品を上書きしない）。送った後に読み直して返す。"""
+    items = [{k: str(i.get(k) or "").strip() for k in REGISTER_FIELDS} for i in job.get("items") or []]
+    if not items or len(items) > REGISTER_MAX:
+        raise ValueError("items は1〜{}件です".format(REGISTER_MAX))
+    for i in items:
+        if not i["syohin_code"] or not i["syohin_name"]:
+            raise ValueError("syohin_code・syohin_name は空にできません")
+    codes = [i["syohin_code"] for i in items]
+    if len(set(codes)) != len(codes):
+        raise ValueError("商品コードが重なっています")
+    fields = list(REGISTER_FIELDS.values())
+
+    def read():
+        rows = search_all(budget, "api_v1_master_goods/search", fields + ["goods_merchandise_id", "goods_type_id"],
+                          {"goods_id-in": ",".join(codes)})
+        return {str(r["goods_id"]): r for r in rows}
+
+    before = read()
+    if before:
+        return {"ok": False, "error": "exists", "codes": sorted(before)}
+    if job.get("dry_run"):
+        return {"ok": True, "dry_run": True, "csv": goods.build_csv([{k: v for k, v in i.items() if v} for i in items][:1])}
+    sent = [{k: v for k, v in i.items() if v} for i in items]
+    res = {}
+    for keys in {tuple(r) for r in sent}:      # 空の列は送らない（build_csv は全行同じ列を求める）
+        part = [r for r in sent if tuple(r) == keys]
+        up = budget.call("api_v1_master_goods/upload", {"data_type": "csv", "data": goods.build_csv(part), "wait_flag": "1"})
+        que, last = str(up.get("que_id") or ""), {}
+        for _ in range(20):
+            time.sleep(15)
+            rows = budget.call(QUE_EP, {"fields": "que_id,que_status_id,que_message", "que_id-eq": que}).get("data") or []
+            last = rows[0] if rows else {}
+            if str(last.get("que_status_id")) in ("2", "-1"):
+                break
+        res[que] = last
+    after = read()
+
+    def same(a, b):
+        try:
+            return float(a) == float(b)
+        except (TypeError, ValueError):
+            return str(a or "") == str(b or "")
+    results = []
+    for i in items:
+        got = after.get(i["syohin_code"]) or {}
+        diff = {k: got.get(f) for k, f in REGISTER_FIELDS.items() if i[k] and not same(got.get(f), i[k])}
+        results.append({"code": i["syohin_code"], "ok": bool(got) and not diff, "diff": diff,
+                        "merchandise": got.get("goods_merchandise_id"), "type": got.get("goods_type_id")})
+    return {"ok": all(str(q.get("que_status_id")) == "2" for q in res.values()) and all(r["ok"] for r in results),
+            "que": res, "results": results}
+
+
 # 取扱区分（goods_merchandise_id）。0=取扱中 / 1=取扱中止 / 2=ﾒｰｶｰ取扱中止（master_sync の実データで確認）
 MERCHANDISE_IDS = ("0", "1", "2")
 # 商品マスタアップロードCSVで取扱区分を書く列名（NE商品一括登録の英語フィールド名）
@@ -1370,7 +1432,7 @@ def job_add_row(job, budget):
     return {"ok": all(r["ok"] for r in results), "results": results, "rows_after": after}
 
 
-JOBS = {"stock_adjust": job_stock_adjust, "goods_items": job_goods_items, "goods_item_set": job_goods_item_set, "goods_merchandise_set": job_goods_merchandise_set, "kehin_fukkatsu": job_goods_merchandise_set, "open_rows": job_open_rows, "row_qty": job_row_qty, "add_row": job_add_row, "order_prep": job_order_prep, "order_upload": job_order_upload,
+JOBS = {"stock_adjust": job_stock_adjust, "goods_items": job_goods_items, "goods_item_set": job_goods_item_set, "goods_merchandise_set": job_goods_merchandise_set, "goods_register": job_goods_register, "kehin_fukkatsu": job_goods_merchandise_set, "open_rows": job_open_rows, "row_qty": job_row_qty, "add_row": job_add_row, "order_prep": job_order_prep, "order_upload": job_order_upload,
         "ping": job_ping, "snapshot": job_snapshot, "apply": job_apply, "ship": job_ship,
         "holds": job_holds, "inspect": job_inspect, "fields": job_fields, "csvsrc": job_csvsrc, "history": job_history, "shipped_list": job_shipped_list, "confirm_peek": job_confirm_peek, "wait_reasons": job_wait_reasons, "confirm_stats": job_confirm_stats, "deposit_stats": job_deposit_stats, "yahoo_orders": job_yahoo_orders, "dokon_peek": job_dokon_peek, "bundle": job_bundle, "unpaid_mall": job_unpaid_mall, "exit": job_exit}
 
