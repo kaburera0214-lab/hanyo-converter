@@ -958,6 +958,13 @@ def job_confirm_stats(job, budget):
     return {"ok": True, "since": since, "fields_ng": dead, "orders": rows, "confirm_master": master}
 
 
+def job_confirm_master(job, budget):
+    """受注確認内容の定義（ID・名前・設定値・説明・有効）。どの設定で確認待ちになるかを調べるため（読むだけ）。"""
+    _, rows, dead = _alive_fields_ep(budget, "api_v1_receiveorder_confirm/search",
+                                     ["confirm_id", "confirm_name", "confirm_value", "confirm_html", "confirm_valid_flag"], {})
+    return {"ok": True, "fields_ng": dead, "master": rows}
+
+
 def job_order_notes(job, budget):
     """指定の伝票の 備考欄・店舗・支払方法・確認内容（読むだけ）。確認待ち「備考欄を見て下さい」の中身を調べるため。
     氏名・住所は取らない。order_ids 必須（最大200件）。"""
@@ -1599,7 +1606,7 @@ def job_add_row(job, budget):
 
 JOBS = {"stock_adjust": job_stock_adjust, "goods_items": job_goods_items, "goods_item_set": job_goods_item_set, "goods_merchandise_set": job_goods_merchandise_set, "goods_register": job_goods_register, "goods_type_set": job_goods_type_set, "goods_cost_set": job_goods_cost_set, "kehin_fukkatsu": job_goods_merchandise_set, "open_rows": job_open_rows, "row_qty": job_row_qty, "add_row": job_add_row, "order_prep": job_order_prep, "order_upload": job_order_upload,
         "ping": job_ping, "snapshot": job_snapshot, "apply": job_apply, "ship": job_ship,
-        "holds": job_holds, "inspect": job_inspect, "fields": job_fields, "csvsrc": job_csvsrc, "history": job_history, "shipped_list": job_shipped_list, "confirm_peek": job_confirm_peek, "wait_reasons": job_wait_reasons, "confirm_stats": job_confirm_stats, "deposit_stats": job_deposit_stats, "yahoo_orders": job_yahoo_orders, "yahoo_item_peek": job_yahoo_item_peek, "yahoo_new_item": job_yahoo_new_item, "yahoo_upload_results": job_yahoo_upload_results, "dokon_peek": job_dokon_peek, "bundle": job_bundle, "unpaid_mall": job_unpaid_mall, "order_notes": job_order_notes, "exit": job_exit}
+        "holds": job_holds, "inspect": job_inspect, "fields": job_fields, "csvsrc": job_csvsrc, "history": job_history, "shipped_list": job_shipped_list, "confirm_peek": job_confirm_peek, "wait_reasons": job_wait_reasons, "confirm_stats": job_confirm_stats, "deposit_stats": job_deposit_stats, "yahoo_orders": job_yahoo_orders, "yahoo_item_peek": job_yahoo_item_peek, "yahoo_new_item": job_yahoo_new_item, "yahoo_upload_results": job_yahoo_upload_results, "dokon_peek": job_dokon_peek, "bundle": job_bundle, "unpaid_mall": job_unpaid_mall, "order_notes": job_order_notes, "confirm_master": job_confirm_master, "exit": job_exit}
 
 
 def run_job(job):
