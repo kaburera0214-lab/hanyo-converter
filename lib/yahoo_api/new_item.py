@@ -203,12 +203,12 @@ def image_results(limit=3):
         return res.json()
 
     s = get("dataCheckHistorySummary", {"dataType": "IMAGE", "limit": limit, "offset": 0})
-    out = []
-    for r in (s.get("results") or s.get("Result") or s if isinstance(s, list) else s.get("results", []))[:limit]:
-        if isinstance(r, dict) and r.get("bulkId") and str(r.get("publishStatus")) not in ("2",):
+    rows = s if isinstance(s, list) else next((v for v in s.values() if isinstance(v, list)), []) if isinstance(s, dict) else []
+    for r in rows[:limit]:
+        bid = isinstance(r, dict) and (r.get("bulkId") or r.get("bulk_id"))
+        if bid:
             try:
-                r["detail"] = get("dataCheckHistoryDetail", {"bulkId": r["bulkId"], "dataType": "IMAGE", "limit": 50, "offset": 0})
+                r["detail"] = get("dataCheckHistoryDetail", {"bulkId": bid, "dataType": "IMAGE", "limit": 50, "offset": 0})
             except client.YahooError as exc:
                 r["detail"] = str(exc)
-        out.append(r)
-    return {"raw": s if not out else None, "checks": out}
+    return {"rows": rows[:limit], "raw": None if rows else s}
