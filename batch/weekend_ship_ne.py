@@ -1273,8 +1273,12 @@ def job_goods_merchandise_set(job, budget):
     送った後に読み直して返す。仕入先サイトとの照合で、欠品扱いのまま入荷していた・終売なのに欠品扱い、を直す。"""
     # no_stock=True の商品は、NEのフリー在庫が1以上なら変えない（仕入先が欠品でも、手元の在庫は売れるため。
     # 欠品 復活の「先回り」＝売れる商品を仕入先の欠品に合わせて取扱中止にするときに使う。2026-12-16）
+    # type_value / type_expect（任意）＝同じアップロードで商品区分（0=通常 / 20=受注発注）も書く。
+    # 在庫表の仕入先は「在庫あり＝受注発注＋取扱中・欠品＝通常＋取扱中止」のように2つを組で切り替える（カゴ開け表の決まり。2026-12-17）。
+    # 1回のアップロードにまとめるので NE API の回数は増えない。expect と同じく、今の値が type_expect と違えば送らない
     items = [{"code": str(i["code"]).strip(), "value": str(i["value"]).strip(),
-              "expect": str(i.get("expect") or "").strip(), "no_stock": bool(i.get("no_stock"))}
+              "expect": str(i.get("expect") or "").strip(), "no_stock": bool(i.get("no_stock")),
+              "type_value": str(i.get("type_value") or "").strip(), "type_expect": str(i.get("type_expect") or "").strip()}
              for i in job.get("items") or []]
     # bulk=True は在庫表をまとめて読む仕入先の分（アーテック等）。1回のアップロードにまとめてNE APIの回数を抑える
     # （読むのは200件ずつ。2026-12-16）
@@ -1283,24 +1287,33 @@ def job_goods_merchandise_set(job, budget):
         raise ValueError("items は1〜{}件です".format(cap))
     if any(i["value"] not in MERCHANDISE_IDS or i["expect"] not in MERCHANDISE_IDS for i in items):
         raise ValueError("value・expect は 0/1/2 です")
+    with_type = any(i["type_value"] for i in items)
+    if with_type and any((i["type_value"] or i["type_expect"]) and
+                         (i["type_value"] not in GOODS_TYPE_IDS or i["type_expect"] not in GOODS_TYPE_IDS) for i in items):
+        raise ValueError("type_value・type_expect は 0/20 です（両方そろえる）")
     field = job.get("upload_field") or MERCHANDISE_UPLOAD_FIELD
     codes = [i["code"] for i in items]
 
     want_stock = any(i["no_stock"] for i in items)
-    free = {}
+    free, gtype = {}, {}
 
     def read():
-        fields = ["goods_id", "goods_merchandise_id"] + (["stock_free_quantity"] if want_stock else [])
+        fields = ["goods_id", "goods_merchandise_id"] + (["stock_free_quantity"] if want_stock else []) \
+            + (["goods_type_id"] if with_type else [])
         rows = []
         for k in range(0, len(codes), 200):
             rows += search_all(budget, "api_v1_master_goods/search", fields, {"goods_id-in": ",".join(codes[k:k + 200])})
         if want_stock:
             free.update({str(r["goods_id"]): float(r.get("stock_free_quantity") or 0) for r in rows})
+        if with_type:
+            gtype.update({str(r["goods_id"]): str(r.get("goods_type_id") or "") for r in rows})
         return {str(r["goods_id"]): str(r.get("goods_merchandise_id") or "") for r in rows}
 
     before = read()
+    type_before = dict(gtype)
     missing = [c for c in codes if c not in before]
-    moved = [i["code"] for i in items if i["code"] in before and before[i["code"]] != i["expect"]]
+    moved = [i["code"] for i in items if i["code"] in before and
+             (before[i["code"]] != i["expect"] or (i["type_expect"] and type_before.get(i["code"]) != i["type_expect"]))]
     if missing or moved:
         return {"ok": False, "error": "missing" if missing else "moved", "codes": missing or moved, "before": before}
     stocked = [i["code"] for i in items if i["no_stock"] and free.get(i["code"], 0) > 0]
@@ -1308,7 +1321,12 @@ def job_goods_merchandise_set(job, budget):
         return {"ok": False, "error": "stocked", "codes": stocked, "before": before}
     if job.get("dry_run"):
         return {"ok": True, "dry_run": True, "before": before}
-    data = goods.build_csv([{"syohin_code": i["code"], field: i["value"]} for i in items])
+    if with_type:
+        # 全行の列をそろえる（build_csv の決まり）。商品区分を変えない商品は今の値をそのまま入れる
+        data = goods.build_csv([{"syohin_code": i["code"], "syohin_kbn": i["type_value"] or type_before[i["code"]],
+                                 field: i["value"]} for i in items])
+    else:
+        data = goods.build_csv([{"syohin_code": i["code"], field: i["value"]} for i in items])
     res = budget.call("api_v1_master_goods/upload", {"data_type": "csv", "data": data, "wait_flag": "1"})
     que, last = str(res.get("que_id") or ""), {}
     for _ in range(20):
@@ -1318,8 +1336,14 @@ def job_goods_merchandise_set(job, budget):
         if str(last.get("que_status_id")) in ("2", "-1"):
             break
     after = read()
-    results = [{"code": i["code"], "before": before[i["code"]], "after": after.get(i["code"]),
-                "ok": after.get(i["code"]) == i["value"]} for i in items]
+    results = []
+    for i in items:
+        c = i["code"]
+        r = {"code": c, "before": before[c], "after": after.get(c), "ok": after.get(c) == i["value"]}
+        if with_type:
+            r.update(type_before=type_before.get(c), type_after=gtype.get(c))
+            r["ok"] = r["ok"] and gtype.get(c) == (i["type_value"] or type_before.get(c))
+        results.append(r)
     return {"ok": str(last.get("que_status_id")) == "2" and all(r["ok"] for r in results),
             "que_id": que, "que": last, "results": results}
 

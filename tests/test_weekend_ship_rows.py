@@ -179,3 +179,27 @@ def test_goods_type_set_stops_when_value_moved():
     out = w.job_goods_type_set({"items": [{"code": "t1", "value": "0", "expect": "20"}]}, B())
     assert not out["ok"] and out["error"] == "moved"
     assert "api_v1_master_goods/upload" not in calls
+
+
+def test_goods_merchandise_set_with_type_sends_both_columns(monkeypatch):
+    """カゴ開け表の仕入先：商品区分と取扱区分を1回のアップロードで組にして書く（2026-12-17）。今の商品区分が違えば送らない"""
+    monkeypatch.setattr(w.time, "sleep", lambda s: None)
+    state = {"a1": ["2", "0"], "a2": ["0", "20"]}     # code: [取扱区分, 商品区分]
+    sent = []
+
+    class B:
+        def call(self, ep, params=None):
+            if ep == "api_v1_master_goods/upload":
+                sent.append(params["data"])
+                state["a1"] = ["0", "20"]
+                return {"que_id": "9"}
+            if "que" in ep:
+                return {"data": [{"que_status_id": "2"}]}
+            return {"data": [{"goods_id": c, "goods_merchandise_id": v[0], "goods_type_id": v[1]} for c, v in state.items()]}
+    items = [{"code": "a1", "expect": "2", "value": "0", "type_expect": "0", "type_value": "20"},
+             {"code": "a2", "expect": "0", "value": "0"}]
+    out = w.job_goods_merchandise_set({"items": items, "bulk": True}, B())
+    assert out["ok"], out
+    assert "syohin_kbn" in sent[0] and "a1,20,0" in sent[0] and "a2,20,0" in sent[0]
+    moved = w.job_goods_merchandise_set({"items": [{"code": "a2", "expect": "0", "value": "1", "type_expect": "0", "type_value": "0"}]}, B())
+    assert moved["error"] == "moved"
