@@ -796,6 +796,19 @@ CONFIRM_ROW_FIELDS = ["receive_order_row_receive_order_id", "receive_order_row_n
                       "receive_order_row_cancel_flag"]
 
 
+_PREF_RE = None
+
+
+def _pref_of(addr: str) -> str:
+    """住所の先頭の都道府県（無ければ空）。"""
+    global _PREF_RE
+    import re
+    if _PREF_RE is None:
+        _PREF_RE = re.compile(r"^\s*(北海道|東京都|京都府|大阪府|.{2,3}?県)")
+    m = _PREF_RE.match(addr)
+    return m.group(1) if m else ""
+
+
 def job_confirm_peek(job, budget):
     """確認待ちの伝票の、確認内容・金額・明細（読むだけ）。order_ids か、status（受注状態）で指定。
     確認内容のマスタ（ID→名前）も返す（取れなければ空）。"""
@@ -807,7 +820,12 @@ def job_confirm_peek(job, budget):
                "receive_order_date-gte": str(job.get("since") or "2026-08-01")}
     else:
         flt = {"receive_order_order_status_id-in": str(job.get("status") or "2"), "receive_order_cancel_type_id-eq": "0"}
-    alive, rows, dead = _alive_fields(budget, CONFIRM_FIELDS, flt)
+    fields = CONFIRM_FIELDS + (["receive_order_consignee_address1"] if job.get("with_pref") else [])
+    alive, rows, dead = _alive_fields(budget, fields, flt)
+    if job.get("with_pref"):
+        # 送り先は都道府県だけ返す（離島・沖縄の判定用。住所そのものは持ち出さない）
+        for r in rows:
+            r["receive_order_consignee_pref"] = _pref_of(r.pop("receive_order_consignee_address1", "") or "")
     oids = [str(r["receive_order_id"]) for r in rows][:500]
     lines = search_all(budget, ROW_EP, CONFIRM_ROW_FIELDS, {"receive_order_row_receive_order_id-in": ",".join(oids)}) if oids else []
     # 明細の商品の仕入先コード（同じ取引先の直送どうしの判定用。商品コードの先頭はぶれることがあるので使わない）
