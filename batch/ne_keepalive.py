@@ -28,10 +28,10 @@ APP_URL = os.environ.get("APP_URL", "").strip()
 
 
 def _alert(body, audience):
-    """audience: chatwork.STAFF（現場が直せる）/ chatwork.ADMIN（開発者しか直せない）。"""
+    """audience: desk.STAFF（現場が直せる）/ desk.ADMIN（開発者しか直せない）。"""
     try:
-        from lib.notify import chatwork
-        return chatwork.create_task(body, limit_days=1, audience=audience)
+        from lib.notify import desk
+        return desk.add(body, limit_days=1, audience=audience)
     except Exception:  # noqa: BLE001
         return False
 
@@ -50,10 +50,10 @@ def main():
 
     print(f"[ne_keepalive] FAILED: {r['message']}", file=sys.stderr, flush=True)
     if r.get("alert"):
-        from lib.notify import chatwork, ne_alerts
+        from lib.notify import desk, ne_alerts
         if r.get("auth"):
             # 失効の復旧はブラウザでのログインだけ＝現場スタッフが自分でできる
-            _alert(ne_alerts.reauth_body(APP_URL), chatwork.STAFF)
+            _alert(ne_alerts.reauth_body(APP_URL), desk.STAFF)
         else:
             # バッチ側の不具合。スタッフには直せないので管理者にだけ送る
             _alert(ne_alerts.admin_body(
@@ -61,7 +61,7 @@ def main():
                 error=r["message"],
                 impact="このまま3日続くとNEの認証が切れ、入荷登録のNE自動反映が止まります。",
                 action="ログを確認して修正 → Run workflow で再実行",
-                workflow="ne-keepalive.yml"), chatwork.ADMIN)
+                workflow="ne-keepalive.yml"), desk.ADMIN)
     return 1
 
 

@@ -42,11 +42,11 @@ TAG = "[pending_retry_watch]"
 
 def _alert(body):
     try:
-        from lib.notify import chatwork
-        if chatwork.is_configured():
-            chatwork.create_task(body, limit_days=1, audience=chatwork.ADMIN)
+        from lib.notify import desk
+        if desk.is_configured():
+            desk.add(body, limit_days=1, audience=desk.ADMIN)
     except Exception as e:  # noqa: BLE001（通知の失敗で判定結果を隠さない）
-        print(f"{TAG} WARN: Chatwork通知に失敗: {e}", file=sys.stderr, flush=True)
+        print(f"{TAG} WARN: 業務デスクへの通知に失敗: {e}", file=sys.stderr, flush=True)
 
 
 def judge(entries, now=None):

@@ -21,7 +21,7 @@ GitHub Actions（.github/workflows/auth-keepalive.yml）から実行する。
 ※ Yahooが未設定（YAHOO_CLIENT_ID等が空）なら失敗にする（NEの分は実行される）。
    2026-10-07 まではスキップして成功にしており、Yahooを一度も見ていなかった。
 ※ 既に失効している場合はブラウザでの再認可が必要（API仕様。自動化できない）。
-   その場合はChatworkにタスクを作って知らせる。
+   その場合は業務デスクに出して知らせる（lib/notify/desk.py）。
 
 終了コード: 0=全て正常 / 1=いずれか失敗（認証切れ・期限間近・未設定・不具合）
 """
@@ -68,23 +68,28 @@ def _write_status(results):
 
 
 def _alert(body, audience):
-    """audience: chatwork.STAFF（現場が直せる）/ chatwork.ADMIN（開発者しか直せない）。"""
+    """audience: desk.STAFF（現場が直せる）/ desk.ADMIN（開発者しか直せない）。"""
     try:
-        from lib.notify import chatwork
-        return chatwork.create_task(body, limit_days=1, audience=audience)
+        from lib.notify import desk
+        return desk.add(body, limit_days=1, audience=audience)
     except Exception:  # noqa: BLE001 - 通知の失敗で延命自体を止めない
         return False
 
 
 def _notify(result):
     """1件の失敗を、直せる人に向けて通知する。"""
-    from lib.notify import auth_alerts, chatwork
+    from lib.notify import auth_alerts, desk
     label = result["label"]
+
+    if result.get("key") == "yahoo" and (result.get("expiring") or result.get("auth")):
+        # Yahoo の期限切れ・期限間近は、業務デスクの「再認可」が data/auth_status.json の期限から出す
+        # （work-desk/src/sources/reauth.py）。ここからも出すと同じ件が2つ並ぶ（2026-12-17 本人採用）。
+        return
 
     if result.get("expiring"):
         # まだ切れていない。切れる前に再認可してもらえば、業務は一度も止まらない。
-        audience = (chatwork.ADMIN if result.get("reauth_audience") == "admin"
-                    else chatwork.STAFF)
+        audience = (desk.ADMIN if result.get("reauth_audience") == "admin"
+                    else desk.STAFF)
         _alert(auth_alerts.expiring_body(result["key"], result.get("deadline_text", ""),
                                          APP_URL), audience)
         return
@@ -93,8 +98,8 @@ def _notify(result):
         # 失効の復旧はブラウザでのログインだけ。ただし「誰のIDでログインするか」は
         # 接続先で違う。NEは倉庫スタッフのIDで完結するが、Yahooは店舗オーナーの
         # Yahoo IDが要るので現場に投げても動けない＝管理者へ送る。
-        audience = (chatwork.ADMIN if result.get("reauth_audience") == "admin"
-                    else chatwork.STAFF)
+        audience = (desk.ADMIN if result.get("reauth_audience") == "admin"
+                    else desk.STAFF)
         _alert(auth_alerts.reauth_body(result["key"], APP_URL), audience)
         return
 
@@ -105,7 +110,7 @@ def _notify(result):
         impact=(f"{label}の認証が切れても事前に気づけません。切れると"
                 f"価格改定・入荷登録の{label}への自動反映が止まります。"),
         action="ログを確認して修正 → Run workflow で再実行",
-        workflow=WORKFLOW), chatwork.ADMIN)
+        workflow=WORKFLOW), desk.ADMIN)
 
 
 def main():

@@ -4,7 +4,7 @@
 週次バッチ: NE商品マスタをAPIで全件取得し、Driveへ master_auto_*.csv として保存する。
 
 GitHub Actions（.github/workflows/ne-master-sync.yml）等からヘッドレスで実行する。
-アプリのlib（NEトークン自動更新・Drive保存・使用量カウント・Chatwork通知）を
+アプリのlib（NEトークン自動更新・Drive保存・使用量カウント・業務デスクへの通知）を
 そのまま再利用するため、Streamlit非依存にする軽量シム（batch/st_shim.py）を噛ませる。
 
 必要な環境変数（GitHub Secrets / ローカルのenv）:
@@ -117,27 +117,27 @@ if __name__ == "__main__":
     except StockColumnsMissing as e:
         print(f"[ne_master_sync] FAILED: {e}", file=sys.stderr, flush=True)
         try:
-            from lib.notify import chatwork, ne_alerts
-            chatwork.create_task(ne_alerts.admin_body(
+            from lib.notify import desk, ne_alerts
+            desk.add(ne_alerts.admin_body(
                 title="NEマスタ週次自動取得：在庫の列が取れませんでした",
                 error=str(e),
                 impact="商品マスタ（原価など）は更新されています。在庫数の列だけがありません。"
                        "在庫を見て判断する処理は、前回のマスタの在庫か「不明」になります。",
                 action="Run workflow の probe で使える在庫の項目を確認 → lib/ne_api/master_sync.py の STOCK_FIELD_MAP を直す",
-                workflow="ne-master-sync.yml"), limit_days=3, audience=chatwork.ADMIN)
+                workflow="ne-master-sync.yml"), limit_days=3, audience=desk.ADMIN)
         except Exception:  # noqa: BLE001
             pass
         sys.exit(1)
     except SetgoodsFailed as e:
         print(f"[ne_master_sync] FAILED: {e}", file=sys.stderr, flush=True)
         try:
-            from lib.notify import chatwork, ne_alerts
-            chatwork.create_task(ne_alerts.admin_body(
+            from lib.notify import desk, ne_alerts
+            desk.add(ne_alerts.admin_body(
                 title="NEマスタ週次自動取得：セット商品マスタが取れませんでした",
                 error=str(e),
                 impact="商品マスタ（原価・在庫・区分）は更新されています。セット商品マスタ（setgoods_auto_*）だけが古いままです。",
                 action="ログを確認して修正 → Run workflow で再実行",
-                workflow="ne-master-sync.yml"), limit_days=3, audience=chatwork.ADMIN)
+                workflow="ne-master-sync.yml"), limit_days=3, audience=desk.ADMIN)
         except Exception:  # noqa: BLE001
             pass
         sys.exit(1)
@@ -146,19 +146,19 @@ if __name__ == "__main__":
         # 原因で宛先を分ける: 認証切れは現場スタッフが再認可で直せる（手順つきで souko へ）。
         # それ以外はスタッフには直せないので管理者にだけ送る。
         try:
-            from lib.notify import chatwork, ne_alerts
+            from lib.notify import desk, ne_alerts
             message = str(e)
             if "認証" in message or "認可" in message or "002" in message:
-                chatwork.create_task(ne_alerts.reauth_body(os.environ.get("APP_URL", "").strip()),
-                                     limit_days=1, audience=chatwork.STAFF)
+                desk.add(ne_alerts.reauth_body(os.environ.get("APP_URL", "").strip()),
+                                     limit_days=1, audience=desk.STAFF)
             else:
-                chatwork.create_task(ne_alerts.admin_body(
+                desk.add(ne_alerts.admin_body(
                     title="NEマスタ週次自動取得が失敗",
                     error=message,
                     impact="Driveの商品マスタ（master_auto_*）が更新されません。"
                            "手動アップのマスタが最新ならすぐ困ることはありません。",
                     action="ログを確認して修正 → Run workflow で再実行",
-                    workflow="ne-master-sync.yml"), limit_days=3, audience=chatwork.ADMIN)
+                    workflow="ne-master-sync.yml"), limit_days=3, audience=desk.ADMIN)
         except Exception:  # noqa: BLE001
             pass
         sys.exit(1)

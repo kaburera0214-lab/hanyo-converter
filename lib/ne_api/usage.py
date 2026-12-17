@@ -141,7 +141,8 @@ def merge(data, pending, now=None):
                 "prev_by": data.get("by", {}),
                 # 月末日の分を翌月1日に日ごとの見張りで見るため、先月の日ごとの内訳と見た日を持ち越す
                 "prev_days": data.get("days", {}),
-                "daily_checked": list(data.get("daily_checked") or [])[-7:]}
+                "daily_checked": list(data.get("daily_checked") or [])[-7:],
+                "prev_daily_over": data.get("daily_over", [])}
     data["calls"] = int(data.get("calls", 0)) + int(pending.get("calls", 0))
     data["bytes"] = int(data.get("bytes", 0)) + int(pending.get("bytes", 0))
     by = dict(data.get("by") or {})
@@ -163,7 +164,7 @@ def flush():
     if not p or (p["calls"] == 0 and p["bytes"] == 0):
         return
     data = merge(_read(), p)
-    _maybe_alert(data)   # 閾値を初めて超えたらChatworkタスクを作成（月×レベルで1回）
+    _maybe_alert(data)   # 閾値を初めて超えたら業務デスクに出す（月×レベルで1回）
     _write(data)
     st.session_state[_PENDING] = {"calls": 0, "bytes": 0, "by": {}}
 
@@ -311,24 +312,25 @@ def daily_alerts(data, now=None):
 
 
 def _maybe_alert(data):
-    """使用量が閾値を初めて超えたときだけ外部通知（Chatworkタスク）を送る。
+    """使用量が閾値を初めて超えたときだけ業務デスクに出す（2026-12-17〜。それまでは Chatwork タスク）。
     dataの alerted に到達済みレベル(warn/over)を記録し、月内は同レベルの再送を防ぐ。
-    ペース（pace_alerts）の通知は alerted_pace に記録する。"""
+    ペース（pace_alerts）の通知は alerted_pace に記録する。
+    日ごとの想定超え（daily_alerts）は出さずに daily_over に記録だけ残す（2026-12-17 本人採用）。
+    本人が動く内容ではなく、無料枠を超えそうなときはペースの知らせで届くため。"""
     try:
-        from lib.notify import chatwork
-        if not chatwork.is_configured():
+        from lib.notify import desk
+        if not desk.is_configured():
             return   # 通知先未設定 → 既読にしない（後で設定したら通知できるように）
     except Exception:  # noqa: BLE001
         return
     for day_key, body in daily_alerts(data):
-        try:
-            if body is None or chatwork.create_task(body, limit_days=2, audience=chatwork.ADMIN):
-                data["daily_checked"] = (list(data.get("daily_checked") or []) + [day_key])[-40:]
-        except Exception:  # noqa: BLE001
-            pass
+        if body is not None:
+            data["daily_over"] = list(data.get("daily_over") or []) + [
+                {"day": day_key, "title": desk.title_of(body)}]
+        data["daily_checked"] = (list(data.get("daily_checked") or []) + [day_key])[-40:]
     for mark, body in pace_alerts(data):
         try:
-            if chatwork.create_task(body, limit_days=3, audience=chatwork.ADMIN):
+            if desk.add(body, limit_days=3, audience=desk.ADMIN):
                 data["alerted_pace"] = list(data.get("alerted_pace") or []) + [mark]
         except Exception:  # noqa: BLE001
             pass
@@ -349,7 +351,7 @@ def _maybe_alert(data):
                     f"今月のNE API呼び出しが{calls}/1000回になりました。"
                     f"残り{FREE_LIMIT - calls}回で課金に入ります。[/info]")
         # 無料枠は「実行頻度の見直し」でしか対処できず現場スタッフには直せないため管理者へ
-        if chatwork.create_task(body, limit_days=3, audience=chatwork.ADMIN):
+        if desk.add(body, limit_days=3, audience=desk.ADMIN):
             data["alerted"] = level
     except Exception:  # noqa: BLE001
         pass
@@ -430,7 +432,7 @@ def render(compact=False):
                               "想定（ルーティン）": r["plan"], "実績": r["actual"],
                               "うち単発・未登録": r["oneoff"] + r["unknown"],
                               "想定超え": "、".join(t["tool"] for t in r["tools"] if t["over"])})
-            st.caption("日ごとの想定と実績（想定の1.5倍かつ10回以上多い日は、翌日に管理者へChatworkタスク）")
+            st.caption("日ごとの想定と実績（想定の1.5倍かつ10回以上多い日は、記録だけ。業務デスクには無料枠とペースだけ出す）")
             st.dataframe(drows, hide_index=True, use_container_width=True)
         except Exception:  # noqa: BLE001
             pass

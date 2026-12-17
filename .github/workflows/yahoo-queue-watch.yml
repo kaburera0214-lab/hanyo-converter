@@ -34,7 +34,10 @@ jobs:
           YAHOO_CLIENT_ID: ${{ secrets.YAHOO_CLIENT_ID }}
           YAHOO_CLIENT_SECRET: ${{ secrets.YAHOO_CLIENT_SECRET }}
           YAHOO_SELLER_ID: ${{ secrets.YAHOO_SELLER_ID }}
-          CHATWORK_API_TOKEN: ${{ secrets.CHATWORK_API_TOKEN }}
+          # 人が動く必要があることは業務デスクへ（lib/notify/desk.py。2026-12-17 に Chatwork のタスクから置き換え）
+          SHARED_SECRETS_URL: ${{ secrets.SHARED_SECRETS_URL }}
+          SHARED_SECRETS_ANON_KEY: ${{ secrets.SHARED_SECRETS_ANON_KEY }}
+          SHARED_SECRETS_KEY: ${{ secrets.SHARED_SECRETS_KEY }}
           APP_URL: ${{ secrets.APP_URL }}
         run: python batch/yahoo_queue_watch.py
 
@@ -46,6 +49,9 @@ jobs:
           GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
-          CHATWORK_API_TOKEN: ${{ secrets.CHATWORK_API_TOKEN }}
+          # 人が動く必要があることは業務デスクへ（lib/notify/desk.py。2026-12-17 に Chatwork のタスクから置き換え）
+          SHARED_SECRETS_URL: ${{ secrets.SHARED_SECRETS_URL }}
+          SHARED_SECRETS_ANON_KEY: ${{ secrets.SHARED_SECRETS_ANON_KEY }}
+          SHARED_SECRETS_KEY: ${{ secrets.SHARED_SECRETS_KEY }}
           APP_URL: ${{ secrets.APP_URL }}
         run: python batch/pending_retry_watch.py

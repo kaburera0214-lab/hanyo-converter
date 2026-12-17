@@ -62,7 +62,10 @@ jobs:
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           NE_CLIENT_ID: ${{ secrets.NE_CLIENT_ID }}
           NE_CLIENT_SECRET: ${{ secrets.NE_CLIENT_SECRET }}
-          CHATWORK_API_TOKEN: ${{ secrets.CHATWORK_API_TOKEN }}
+          # 人が動く必要があることは業務デスクへ（lib/notify/desk.py。2026-12-17 に Chatwork のタスクから置き換え）
+          SHARED_SECRETS_URL: ${{ secrets.SHARED_SECRETS_URL }}
+          SHARED_SECRETS_ANON_KEY: ${{ secrets.SHARED_SECRETS_ANON_KEY }}
+          SHARED_SECRETS_KEY: ${{ secrets.SHARED_SECRETS_KEY }}
           IN_PROBE: ${{ inputs.probe }}
           IN_FROM: ${{ inputs.from }}
           IN_TO: ${{ inputs.to }}
