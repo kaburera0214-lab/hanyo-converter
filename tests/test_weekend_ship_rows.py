@@ -167,3 +167,15 @@ def test_goods_register_rejects_blank_name():
 def test_goods_register_requires_selling_price():
     with pytest.raises(ValueError):
         w.job_goods_register({"items": [{"syohin_code": "x1", "syohin_name": "新"}]}, None)
+
+
+def test_goods_type_set_stops_when_value_moved():
+    calls = []
+
+    class B:
+        def call(self, ep, params=None):
+            calls.append(ep)
+            return {"data": [{"goods_id": "t1", "goods_type_id": "0"}]}
+    out = w.job_goods_type_set({"items": [{"code": "t1", "value": "0", "expect": "20"}]}, B())
+    assert not out["ok"] and out["error"] == "moved"
+    assert "api_v1_master_goods/upload" not in calls
