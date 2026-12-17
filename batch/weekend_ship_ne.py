@@ -899,7 +899,7 @@ def job_yahoo_new_item(job, budget):
     from lib.yahoo_api import items as yitems, new_item
     item = dict(job.get("item") or {})
     try:
-        res = new_item.add_new(item, dry_run=bool(job.get("dry_run")))
+        res = new_item.add_new(item, dry_run=bool(job.get("dry_run")), image_urls=job.get("image_urls") or ())
     except new_item.AlreadyExists as exc:
         return {"ok": False, "error": "exists", "detail": str(exc)}
     except Exception as exc:  # noqa: BLE001
@@ -908,9 +908,9 @@ def job_yahoo_new_item(job, budget):
         return res
     time.sleep(20)
     pub = yitems.reserve_publish_retry()
-    time.sleep(10)
+    time.sleep(60)
     got = new_item.peek(item["code"])
-    return {**res, "publish": str(pub)[:300], "after": {k: got.get(k) for k in ("Name", "Price", "Display", "Path", "ProductCategory", "SubCodes", "error") if k in got}}
+    return {**res, "publish": str(pub)[:300], "checks": new_item.upload_results(1), "after": {k: got.get(k) for k in ("Name", "Price", "Display", "Path", "ProductCategory", "SubCodes", "error") if k in got}}
 
 
 def job_yahoo_orders(job, budget):

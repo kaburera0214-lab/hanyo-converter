@@ -12,8 +12,11 @@ Yahoo への新しい商品の出品（2026-12-17〜）。
 
 ■ 流れ
   1. getItem でコードが無いことを確かめる（読めなかったら止める。「無い」と「読めない」を混ぜない）
-  2. 商品CSV（Shift-JIS）を type=1 で送る。画像は item-image-urls に URL で渡す（最大21枚・;区切り）
-  3. 呼び出し側で reservePublish（反映予約）し、getItem で読み直して確かめる
+  2. 画像を uploadItemImagePack（ZIP）で上げる。ファイル名で商品に付く（商品画像＝<code>.jpg、詳細画像＝<code>_1〜20.jpg）
+     item-image-urls に他社（楽天GOLD）のURLを入れると U-001-0249 で弾かれる（2026-12-17 実際に弾かれた）。
+     元の画像は公開のURLから取り、1枚ずつ間をあけて取る（相手のサイトに負担をかけない）
+  3. 商品CSV（Shift-JIS）を type=1 で送る
+  4. 呼び出し側で reservePublish（反映予約）し、getItem で読み直して確かめる
   在庫は NE のモール商品に取り込んだあと、NE の在庫連携で入る（ここでは触らない）。
 
 公式: https://developer.yahoo.co.jp/webapi/shopping/uploadItemFile.html ・ upload_format.html（2026-12-17 確認）
@@ -77,12 +80,54 @@ def ensure_absent(code):
     raise AlreadyExists(f"Yahoo に {code} が既にあります。新規の追加（type=1）は使えません（直すなら項目指定）")
 
 
-def add_new(item, dry_run=False):
-    """新しい商品を1つ Yahoo に追加する。戻り値 {"ok", "dry_run", "errors"}。反映予約は呼び出し側。"""
+def fetch_images(code, urls, wait=2.0):
+    """公開の画像URL → ZIP（商品画像＝<code>.jpg、以降 <code>_1〜20.jpg）。1枚2MBまで・JPEGだけ。"""
+    import time
+    import zipfile
+    buf = io.BytesIO()
+    names = []
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for i, url in enumerate(urls[:21]):
+            if i:
+                time.sleep(wait)
+            r = requests.get(url, timeout=(10, 30))
+            r.raise_for_status()
+            if not r.content[:3] == b"\xff\xd8\xff":
+                raise ValueError(f"JPEG ではありません: {url}")
+            if len(r.content) > 2 * 1024 * 1024:
+                raise ValueError(f"2MBを超えています: {url}")
+            name = f"{code}.jpg" if i == 0 else f"{code}_{i}.jpg"
+            z.writestr(name, r.content)
+            names.append(name)
+    data = buf.getvalue()
+    if len(data) > 25 * 1024 * 1024:
+        raise ValueError("ZIPが25MBを超えています")
+    return data, names
+
+
+def upload_images(zip_bytes):
+    seller = client.seller_id()
+    _rate_limit()
+    res = requests.post(f"{_base()}/uploadItemImagePack",
+                        headers={"Authorization": f"Bearer {client.access_token()}"},
+                        params={"seller_id": seller}, files={"file": ("images.zip", zip_bytes, "application/zip")},
+                        timeout=TIMEOUT)
+    status, errors = _messages(client.decode(res))
+    if res.status_code >= 400 or status.upper() != "OK":
+        raise client.YahooError(f"画像のアップロードに失敗しました（HTTP {res.status_code}）: {errors or client.decode(res)[:300]}")
+    return True
+
+
+def add_new(item, dry_run=False, image_urls=()):
+    """新しい商品を1つ Yahoo に追加する。戻り値 {"ok", "dry_run", "errors", "images"}。反映予約は呼び出し側。"""
     data = build_csv(item)
     ensure_absent(item["code"])
     if dry_run:
         return {"ok": True, "dry_run": True, "errors": [], "bytes": len(data)}
+    images = []
+    if image_urls:
+        zip_bytes, images = fetch_images(item["code"], list(image_urls))
+        upload_images(zip_bytes)
     seller = client.seller_id()
     if not seller:
         raise client.YahooNotConfigured("Secrets に YAHOO_SELLER_ID が未設定です。")
@@ -95,8 +140,8 @@ def add_new(item, dry_run=False):
         raise client.YahooAuthError(f"Yahoo APIの認証に失敗しました（HTTP {res.status_code}）。再認可してください。")
     status, errors = _messages(client.decode(res))
     if res.status_code >= 400 or status.upper() != "OK" or errors:
-        return {"ok": False, "dry_run": False, "errors": errors or [f"HTTP {res.status_code} {status}"]}
-    return {"ok": True, "dry_run": False, "errors": []}
+        return {"ok": False, "dry_run": False, "errors": errors or [f"HTTP {res.status_code} {status}"], "images": images}
+    return {"ok": True, "dry_run": False, "errors": [], "images": images}
 
 
 def peek(code):

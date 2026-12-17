@@ -185,7 +185,8 @@ def test_new_item_checks_absence_before_add():
     add = body[body.index("def add_new"):body.index("def peek")]
     assert add.index("ensure_absent(") < add.index("uploadItemFile"), "送る前に ensure_absent を呼ぶこと"
     assert '"type": str(TYPE_ADD)' in add
-    assert "type=2" not in body.replace("type=2（上書き）", "")
+    import re
+    assert not re.search(r"(?<![a-z_])type=2(?!（上書き）)", body), "type=2（全入れ替え）は書かない"
 
 
 def test_new_item_options_format():
