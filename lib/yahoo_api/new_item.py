@@ -186,3 +186,29 @@ def upload_results(limit=3):
         if c.get("CheckId") and c.get("ErrorNum") not in ("", "0"):
             c["errors"] = rows("dataCheckHistoryDetail", {"check_id": c["CheckId"], "error_type": 0, "start": 1, "results": 50})
     return checks
+
+
+def image_results(limit=3):
+    """画像の取り込み結果（v2 dataCheckHistorySummary dataType=IMAGE → Detail）を新しい順に読む（読むだけ）。
+    publishStatus: 1 反映中 / 2 完了 / 3 エラー含む / 4 エラーで未反映 / 5 完了（画像は商品と未紐付け）"""
+    seller = client.seller_id()
+    h = {"Authorization": f"Bearer {client.access_token()}"}
+    base = _base().replace("/V1", "/V2")
+
+    def get(path, params):
+        category_repair._rate_limit(path)
+        res = requests.get(f"{base}/{path}", headers=h, params={"seller_id": seller, **params}, timeout=TIMEOUT)
+        if res.status_code >= 400:
+            raise client.YahooError(f"{path} HTTP {res.status_code}: {client.decode(res)[:300]}")
+        return res.json()
+
+    s = get("dataCheckHistorySummary", {"dataType": "IMAGE", "limit": limit, "offset": 0})
+    out = []
+    for r in (s.get("results") or s.get("Result") or s if isinstance(s, list) else s.get("results", []))[:limit]:
+        if isinstance(r, dict) and r.get("bulkId") and str(r.get("publishStatus")) not in ("2",):
+            try:
+                r["detail"] = get("dataCheckHistoryDetail", {"bulkId": r["bulkId"], "dataType": "IMAGE", "limit": 50, "offset": 0})
+            except client.YahooError as exc:
+                r["detail"] = str(exc)
+        out.append(r)
+    return {"raw": s if not out else None, "checks": out}

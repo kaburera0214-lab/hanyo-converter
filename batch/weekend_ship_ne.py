@@ -889,7 +889,16 @@ def job_yahoo_upload_results(job, budget):
     """Yahoo の商品CSVの取り込み結果（行ごとのエラー）を読む（読むだけ）。"""
     from lib.yahoo_api import new_item
     try:
-        return {"ok": True, "checks": new_item.upload_results(int(job.get("limit") or 3))}
+        out = {"ok": True, "checks": new_item.upload_results(int(job.get("limit") or 3))}
+        if job.get("images"):
+            out["images"] = new_item.image_results(int(job.get("limit") or 3))
+        if job.get("peek"):
+            got = new_item.peek(job["peek"])
+            out["peek"] = {k: v for k, v in got.items() if "Image" in k or k in ("Display", "Quantity", "error")}
+        if job.get("publish"):
+            from lib.yahoo_api import items as yitems
+            out["publish"] = str(yitems.reserve_publish_retry())[:300]
+        return out
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": f"{type(exc).__name__}: {str(exc)[:400]}"}
 
