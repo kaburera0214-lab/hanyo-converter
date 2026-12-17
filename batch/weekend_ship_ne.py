@@ -920,6 +920,10 @@ def job_yahoo_new_item(job, budget):
     pub = yitems.reserve_publish_retry()
     time.sleep(60)
     got = new_item.peek(item["code"])
+    if res.get("images"):
+        # 画像は商品より処理が遅く、最初の反映に間に合わないことがある（2026-12-17 ページに画像が出なかった）
+        time.sleep(60)
+        pub = (pub, yitems.reserve_publish_retry())
     return {**res, "publish": str(pub)[:300], "checks": new_item.upload_results(1), "after": {k: got.get(k) for k in ("Name", "Price", "Display", "Path", "ProductCategory", "SubCodes", "error") if k in got}}
 
 
