@@ -22,7 +22,7 @@ Secrets 設定例（Streamlit Cloud の Secrets に貼る）:
     roles = ["material"]                 # 資材・棚卸のみ
 
 ロール: invoice=請求書発行(6-9) / payable=買掛・支払(10-13,18-19) / material=資材・棚卸(14-15) /
-       event=イベントLP作成(16-17) / pricing=価格改定(20) / receiving=入荷登録(21)・土日祝出荷(23)・便種・個口の変更(24) / all=全部
+       event=イベントLP作成(16-17) / pricing=価格改定(20) / receiving=入荷登録(21)・土日祝出荷(23)・便種・個口の変更(24) / stock=在庫更新(25) / all=全部
 - パスワードだけでログインする方式（誰のパスワードかで本人とロールを判定）なので、
   ユーザーごとに必ず別のパスワードにすること。
 - ログインはブラウザセッション中1回だけ。ページ遷移のたびに聞かれることはない。
@@ -38,6 +38,7 @@ ROLE_LABELS = {
     "pricing": "価格改定",
     "receiving": "入荷登録",
     "autopage": "商品ページ自動更新",
+    "stock": "在庫更新",
 }
 
 _USER_KEY = "auth_user"
@@ -55,8 +56,9 @@ def _users() -> dict:
         return {}
 
 
-def require_role(role: str) -> None:
-    """ページ冒頭で呼ぶ認証ゲート。
+def require_role(role: str, *also: str) -> None:
+    """ページ冒頭で呼ぶ認証ゲート。also に書いたロールでも通す（在庫更新は、今のインハナさん・倉庫スタッフの
+    ロールのままで開けるように pricing・receiving でも通す。2026-12-17。Secrets を書き換えずに使い始めるため）。
 
     - AUTH_ENABLED が false/未設定なら何もしない（従来どおり）。
     - 未ログインならログインフォームを出して st.stop()。
@@ -70,7 +72,7 @@ def require_role(role: str) -> None:
         st.stop()
 
     roles = st.session_state.get(_ROLES_KEY, [])
-    if "all" in roles or role in roles:
+    if "all" in roles or role in roles or any(r in roles for r in also):
         return
 
     st.error(
