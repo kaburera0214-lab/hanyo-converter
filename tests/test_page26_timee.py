@@ -20,7 +20,7 @@ def _state():
          "works": 20, "works_here": 1, "bad": 0, "replied": False, "kind": "candidate",
          "notice": {"title": "キャンセル：見本 太郎 12/21 10:00", "body": "条件を満たさない：直前キャンセル率 3%", "deadline": None},
          "offering_url": "https://example.com/o/1", "worker_url": "https://example.com/u/1", "room_url": "https://example.com/r/1"}
-    return {"generated_at": now.isoformat(), "guard_at": now.isoformat(), "summary": "",
+    return {"shift_share_url": "https://example.com/share/x/shifts", "generated_at": now.isoformat(), "guard_at": now.isoformat(), "summary": "",
             "offerings_url": "https://example.com/o", "matched": [m],
             "offerings": [{"date": day, "start": "10:00", "end": "13:00", "status": "求人中", "matched": 1, "capacity": 2}],
             "posts": [{"id": "x", "state": "done", "desc": "人手用 12/21（日） 10:00〜13:00 2人", "msg": "公開しました"}]}
@@ -49,6 +49,8 @@ def test_page_shows_state(monkeypatch):
     text = " ".join(m.value for m in at.markdown)
     assert "見本 太郎" in text and "直前キャンセル率 3%" in text and "1/2人" in text and "公開しました" in text
     assert any("条件を満たさない" in t.value for t in at.text)
+    assert len(at.tabs) == 2                       # カレンダー（今月・来月）をページの中に出す
+    assert not any("カレンダーの表示先" in w.value for w in at.warning)
 
 
 def test_page_without_state_still_renders(monkeypatch):

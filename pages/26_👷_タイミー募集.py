@@ -18,6 +18,7 @@ import uuid
 
 import requests
 import streamlit as st
+import streamlit.components.v1 as components
 import lib_freshness  # noqa: E402  lib/ が古いまま残っていたら読み直す（説明は lib_freshness.py）
 lib_freshness.refresh()
 
@@ -46,6 +47,9 @@ POST_STATE = {"queued": "⏳ 受付待ち", "working": "⏳ 入力中", "done": 
               "failed": "❌ 出せませんでした"}
 ACK_TEXT = ("企業側の事情（外部環境による営業中止や仕事量の減少等を含みます）によるキャンセルを行う場合、"
             "企業から休業手当が必要となる場合があります。（タイミーの確認画面の注意書き）")
+
+
+CAL_HEIGHT = 900   # シフトの月カレンダーが1画面に収まる高さ。はみ出した分は枠の中でスクロール
 
 
 def _now():
@@ -130,9 +134,21 @@ for m in notices:
         c2.link_button("ワーカーの詳細", m["worker_url"], use_container_width=True)
         c3.link_button("メッセージ", m["room_url"], use_container_width=True)
 
+# ---- カレンダー（シフトツールの閲覧用の月間シフトをそのまま中に出す。社員・タイミー・バイトレ・募集中が1枚で見える） ----
+st.subheader("カレンダー")
+today = _now().date()
+share = state.get("shift_share_url") or ""
+if not share:
+    st.warning("カレンダーの表示先がまだ届いていません（PCの見張りが次に動くと出ます）")
+else:
+    nxt = (today.replace(day=1) + datetime.timedelta(days=32)).replace(day=1)
+    t1, t2 = st.tabs(["{}月".format(today.month), "{}月".format(nxt.month)])
+    for tab, d in ((t1, today), (t2, nxt)):
+        with tab:
+            components.iframe("{}?month={:%Y-%m}".format(share, d), height=CAL_HEIGHT, scrolling=True)
+
 # ---- 募集を出す ----
 st.subheader("募集を出す")
-today = _now().date()
 days = [today + datetime.timedelta(days=i) for i in range(0, 61)]
 times = ["{:02d}:{:02d}".format(h, m) for h in range(6, 23) for m in (0, 15, 30, 45)]
 with st.form("post", clear_on_submit=True):
