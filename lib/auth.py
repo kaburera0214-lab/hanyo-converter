@@ -39,6 +39,7 @@ ROLE_LABELS = {
     "receiving": "入荷登録",
     "autopage": "商品ページ自動更新",
     "stock": "在庫更新",
+    "timee": "タイミー募集",
 }
 
 _USER_KEY = "auth_user"
