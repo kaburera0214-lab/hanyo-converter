@@ -22,7 +22,7 @@ import streamlit.components.v1 as components
 import lib_freshness  # noqa: E402  lib/ が古いまま残っていたら読み直す（説明は lib_freshness.py）
 lib_freshness.refresh()
 
-st.set_page_config(page_title="タイミー募集", page_icon="👷", layout="centered")
+st.set_page_config(page_title="タイミー募集", page_icon="👷", layout="wide")   # シフトのカレンダーを横に切らさず出すため
 
 from lib.auth import require_role  # noqa: E402
 require_role("timee", "receiving", "stock")   # 今の倉庫スタッフのロールのままで開けるように（lib/auth.py の説明）
@@ -49,7 +49,7 @@ ACK_TEXT = ("企業側の事情（外部環境による営業中止や仕事量�
             "企業から休業手当が必要となる場合があります。（タイミーの確認画面の注意書き）")
 
 
-CAL_HEIGHT = 900   # シフトの月カレンダーが1画面に収まる高さ。はみ出した分は枠の中でスクロール
+CAL_HEIGHT = 1100  # シフトの月カレンダーが1画面に収まる高さ。はみ出した分は枠の中でスクロール
 
 
 def _now():
