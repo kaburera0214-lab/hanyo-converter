@@ -1324,6 +1324,27 @@ GOODS_ITEM_NOS = range(1, 11)
 ROW_QTY_MAX_OPS = 50
 
 
+SUPPLIER_FIELDS = [   # NE API 仕様の全項目（2026-12-18 developer.next-engine.com で確認）
+    "supplier_id", "supplier_name", "supplier_kana", "supplier_zip_code", "supplier_address1", "supplier_address2",
+    "supplier_tel", "supplier_fax", "supplier_mail_address", "supplier_post", "supplier_pic_name", "supplier_pic_kana",
+    "supplier_post_zip_code", "supplier_post_address1", "supplier_post_address2", "supplier_post_tel", "supplier_post_fax",
+    "supplier_post_mail_address", "supplier_order_id", "supplier_order_name", "supplier_condition_quantity",
+    "supplier_condition_money", "supplier_order_condition_id", "supplier_order_condition_name",
+    "supplier_order_pending_date", "supplier_pay_out_id", "supplier_pay_out_name", "supplier_closing_day",
+    "supplier_usance_date", "supplier_order_invalid_flag", "supplier_order_forbid_date", "supplier_note",
+    "supplier_wholesale_retail_ratio", "supplier_deleted_flag", "supplier_creation_date", "supplier_last_modified_date",
+    "supplier_last_modified_null_safe_date", "supplier_creator_id", "supplier_creator_name",
+    "supplier_last_modified_by_id", "supplier_last_modified_by_null_safe_id", "supplier_last_modified_by_name",
+    "supplier_last_modified_by_null_safe_name",
+]
+
+
+def job_supplier_master(job, budget):
+    """仕入先マスタを全項目・全件で読む（読むだけ）。結果は指示の置き場（本人のドライブ）にだけ返り、ログには件数だけ出す"""
+    alive, rows, dead = _alive_fields_ep(budget, "api_v1_master_supplier/search", SUPPLIER_FIELDS, {})
+    return {"ok": True, "fields_ok": alive, "fields_ng": dead, "suppliers": rows}
+
+
 def job_goods_items(job, budget):
     """商品マスタの 項目1〜10 を読む（読むだけ）。codes=[商品コード]（30件まで）。"""
     codes = [str(c).strip() for c in job.get("codes") or []][:30]
@@ -1765,7 +1786,7 @@ def job_add_row(job, budget):
     return {"ok": all(r["ok"] for r in results), "results": results, "rows_after": after}
 
 
-JOBS = {"stock_adjust": job_stock_adjust, "goods_items": job_goods_items, "goods_item_set": job_goods_item_set, "goods_merchandise_set": job_goods_merchandise_set, "goods_register": job_goods_register, "goods_type_set": job_goods_type_set, "goods_cost_set": job_goods_cost_set, "kehin_fukkatsu": job_goods_merchandise_set, "open_rows": job_open_rows, "row_qty": job_row_qty, "add_row": job_add_row, "order_prep": job_order_prep, "order_upload": job_order_upload,
+JOBS = {"stock_adjust": job_stock_adjust, "goods_items": job_goods_items, "supplier_master": job_supplier_master, "goods_item_set": job_goods_item_set, "goods_merchandise_set": job_goods_merchandise_set, "goods_register": job_goods_register, "goods_type_set": job_goods_type_set, "goods_cost_set": job_goods_cost_set, "kehin_fukkatsu": job_goods_merchandise_set, "open_rows": job_open_rows, "row_qty": job_row_qty, "add_row": job_add_row, "order_prep": job_order_prep, "order_upload": job_order_upload,
         "ping": job_ping, "snapshot": job_snapshot, "apply": job_apply, "ship": job_ship,
         "holds": job_holds, "inspect": job_inspect, "fields": job_fields, "csvsrc": job_csvsrc, "history": job_history, "shipped_list": job_shipped_list, "confirm_peek": job_confirm_peek, "wait_reasons": job_wait_reasons, "confirm_stats": job_confirm_stats, "deposit_stats": job_deposit_stats, "yahoo_orders": job_yahoo_orders, "yahoo_item_peek": job_yahoo_item_peek, "yahoo_stock": job_yahoo_stock, "yahoo_new_item": job_yahoo_new_item, "yahoo_upload_results": job_yahoo_upload_results, "dokon_peek": job_dokon_peek, "bundle": job_bundle, "unpaid_mall": job_unpaid_mall, "order_amounts": job_order_amounts, "order_notes": job_order_notes, "banchi": job_banchi, "confirm_master": job_confirm_master, "exit": job_exit}
 
