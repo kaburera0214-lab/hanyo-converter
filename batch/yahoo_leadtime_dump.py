@@ -120,6 +120,40 @@ def main():
     w.writerows(rows)
     name = drive_master.upload_versioned(buf.getvalue().encode("utf-8"), PREFIX, master_store.folder_id())
     print(f"{TAG} {len(rows)}商品・列 {cols} を {name} に保存", flush=True)
+    dump_stock(rows)
+
+
+STOCK_PREFIX = "yahoo_stock"
+
+
+def dump_stock(rows):
+    """公開中の商品の在庫数を getStock で読み、Drive に置く（読み取りだけ）。
+    使い道: ローカルの「モール在庫 NE連携照合」（AIworkspace/stock-sync-watch）が NE の在庫と突き合わせ、
+    NE から在庫が届いていない商品を見つける（2026-12-18〜。Qoo10 が1週間届いていなかったのを受けて）。
+    個別商品コードがある商品は「商品コード:個別商品コード」で問い合わせる（そうしないと親の1行しか返らない）。"""
+    codes = []
+    for r in rows:
+        if str(r.get("display") or "") != "1":
+            continue
+        subs = [p.rsplit("=", 1)[1].strip() for p in (r.get("sub-code") or "").split("&") if "=" in p]
+        codes += [f"{r['code']}:{s}" for s in subs] if subs else [r["code"]]
+    got, errors = [], []
+    for i in range(0, len(codes), 1000):
+        time.sleep(1.1)
+        _, res, err = yitems.get_stock(codes[i:i + 1000])
+        got += res
+        errors += err
+    if errors:
+        raise RuntimeError(f"在庫参照でエラー {len(errors)} 件: {errors[:3]}")
+    if len(got) < len(codes):
+        raise RuntimeError(f"在庫を読み切れません（問い合わせ {len(codes)} / 返り {len(got)}）")
+    cols = ["ItemCode", "SubCode", "Quantity", "AllowOverdraft", "StockClose", "UpdateTime"]
+    buf = io.StringIO()
+    w = csv.DictWriter(buf, fieldnames=cols, extrasaction="ignore", lineterminator="\n")
+    w.writeheader()
+    w.writerows(got)
+    name = drive_master.upload_versioned(buf.getvalue().encode("utf-8"), STOCK_PREFIX, master_store.folder_id())
+    print(f"{TAG} 在庫 {len(got)}SKU を {name} に保存", flush=True)
 
 
 if __name__ == "__main__":
