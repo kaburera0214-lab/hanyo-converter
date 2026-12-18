@@ -126,6 +126,40 @@ def air_checks(s):
                     st.rerun()
 
 
+WRAP_STATE = {"done": "商品マスタに書きました。次の出荷の回から、この答えで処理します",
+              "skipped": "分からないとして、平日の受注担当に回します",
+              "failed": "商品マスタに書けませんでした。平日の受注担当に回します"}
+
+
+def wrap_checks(s):
+    """ラッピングの袋の大きさが分からない商品（倉庫のPCの wrap_flow.view）。商品コードと名前だけで、お客様の情報は無い。
+    答えは倉庫のPCがNEの商品マスタ（項目4）に書く。伝票は今日は出さず、次の回から答えに沿って処理する。"""
+    items = s.get("wrap_checks") or []
+    if not items:
+        return
+    with st.container(border=True):
+        st.markdown("#### 🎁 ラッピングの袋の大きさを教えてください")
+        if any(x.get("state") == "ask" and not x.get("answered") for x in items):
+            st.warning("ラッピング希望の注文に、包めるかどうか分からない商品があります。手の空いたときに商品を見て、"
+                       "入る袋の大きさを選んでください（包めない商品は「包めない」）。「検品・梱包が終わった」を押す前に答えてください。"
+                       "この注文は今日は出しません（次の出荷の回に、答えに沿って出します）。")
+        for x in items:
+            st.markdown("**{}**　{}（注文{}件）".format(x.get("id", ""), x.get("name", ""), x.get("orders", 0)))
+            if x.get("state") != "ask":
+                st.caption("{}：{}".format(x.get("answer_label", ""), WRAP_STATE.get(x.get("state"), "")))
+                continue
+            key = "wrap_{}_{}".format(s.get("run_id", ""), x.get("id"))
+            if x.get("answered") or st.session_state.get(key):
+                st.info("受け付けました（{}）。倉庫のPCが商品マスタに書いています…".format(x.get("answer_label", "")))
+                continue
+            for col, (label, ans) in zip(st.columns(5), (("袋S", "S"), ("袋M", "M"), ("袋L", "L"),
+                                                        ("包めない", "NG"), ("分からない", "unknown"))):
+                if col.button(label, key=key + "_" + ans, use_container_width=True):
+                    send(day, "wrap", s.get("step", ""), {"goods": x.get("id"), "answer": ans})
+                    st.session_state[key] = True
+                    st.rerun()
+
+
 def pickup_panel(s):
     """ヤマトの集荷依頼（倉庫のPCの pickup.view）。件数・人数・目安を見て、終わる時刻を選ぶ。名前は出さない。
     時間帯とご要望の一文は倉庫のPCが決めて plan で渡す（このページに決まりを書かない）。"""
@@ -228,6 +262,7 @@ with box:
         st.write(s.get("text", ""))
         pickup_panel(s)
         air_checks(s)
+        wrap_checks(s)
         if s.get("busy"):
             st.progress(float(s.get("percent") or 0))
         steps = s.get("steps") or []
