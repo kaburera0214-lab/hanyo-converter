@@ -988,13 +988,16 @@ def job_confirm_master(job, budget):
 
 
 def job_order_notes(job, budget):
-    """指定の伝票の 備考欄・店舗・支払方法・確認内容（読むだけ）。確認待ち「備考欄を見て下さい」の中身を調べるため。
-    氏名・住所は取らない。order_ids 必須（最大200件）。"""
+    """指定の伝票の 備考欄・店舗・支払方法・確認内容・郵便番号・時間帯（読むだけ）。確認待ち「備考欄を見て下さい」
+    「郵便番号と住所」の中身を決まりで判定するため（土日祝出荷 src/kakunin.py）。氏名・住所は取らない。order_ids 必須（最大200件）。"""
     ids = [str(x) for x in job.get("order_ids") or []][:200]
     if not ids:
         return {"ok": False, "error": "order_ids がありません"}
     fields = ["receive_order_id", "receive_order_shop_id", "receive_order_date", "receive_order_note",
-              "receive_order_payment_method_name", "receive_order_confirm_ids", "receive_order_worker_text"]
+              "receive_order_payment_method_name", "receive_order_confirm_ids", "receive_order_worker_text",
+              "receive_order_consignee_zip_code", "receive_order_hope_delivery_time_slot_id",
+              "receive_order_delivery_id", "receive_order_confirm_check_id", "receive_order_last_modified_date",
+              "receive_order_deposit_type_id"]
     _, rows, dead = _alive_fields(budget, fields, {"receive_order_id-in": ",".join(ids)})
     return {"ok": True, "fields_ng": dead, "orders": rows}
 
