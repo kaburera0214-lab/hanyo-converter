@@ -1458,13 +1458,23 @@ def job_goods_merchandise_set(job, budget):
     missing = [c for c in codes if c not in before]
     moved = [i["code"] for i in items if i["code"] in before and
              (before[i["code"]] != i["expect"] or (i["type_expect"] and type_before.get(i["code"]) != i["type_expect"]))]
-    if missing or moved:
-        return {"ok": False, "error": "missing" if missing else "moved", "codes": missing or moved, "before": before}
     stocked = [i["code"] for i in items if i["no_stock"] and free.get(i["code"], 0) > 0]
-    if stocked:
+    dropped = {}
+    if job.get("drop_changed") and not missing and (moved or stocked):
+        # 外して残りだけ送る（欠品 復活の指示。外した分は呼んだ側が「人が直していた・手元に在庫あり」として記録する）。
+        # 返して出し直させると、出し直すたびに読み直しで NE API を1回ずつ使っていた（2026-12-18 1回の送信で6回）
+        dropped = {"dropped_moved": moved, "dropped_stocked": [c for c in stocked if c not in set(moved)]}
+        gone = set(moved) | set(stocked)
+        items = [i for i in items if i["code"] not in gone]
+        codes = [i["code"] for i in items]
+        if not items:
+            return {"ok": True, "results": [], "before": before, **dropped}
+    elif missing or moved:
+        return {"ok": False, "error": "missing" if missing else "moved", "codes": missing or moved, "before": before}
+    elif stocked:
         return {"ok": False, "error": "stocked", "codes": stocked, "before": before}
     if job.get("dry_run"):
-        return {"ok": True, "dry_run": True, "before": before}
+        return {"ok": True, "dry_run": True, "before": before, **dropped}
     if with_type:
         # 全行の列をそろえる（build_csv の決まり）。商品区分を変えない商品は今の値をそのまま入れる
         data = goods.build_csv([{"syohin_code": i["code"], "syohin_kbn": i["type_value"] or type_before[i["code"]],
@@ -1489,7 +1499,7 @@ def job_goods_merchandise_set(job, budget):
             r["ok"] = r["ok"] and gtype.get(c) == (i["type_value"] or type_before.get(c))
         results.append(r)
     return {"ok": str(last.get("que_status_id")) == "2" and all(r["ok"] for r in results),
-            "que_id": que, "que": last, "results": results}
+            "que_id": que, "que": last, "results": results, **dropped}
 
 
 def job_open_rows(job, budget):

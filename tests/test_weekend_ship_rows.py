@@ -215,3 +215,27 @@ def test_goods_cost_set_stops_when_value_moved():
     out = w.job_goods_cost_set({"items": [{"code": "t1", "value": "1984", "expect": "1885"}]}, B())
     assert not out["ok"] and out["error"] == "moved"
     assert "api_v1_master_goods/upload" not in calls
+
+
+def test_goods_merchandise_set_drop_changed_sends_the_rest_in_one_go(monkeypatch):
+    """drop_changed：人が直していた・手元に在庫がある商品は外して、残りを同じ指示で送る（出し直しで NE API を使わない。2026-12-18）"""
+    monkeypatch.setattr(w.time, "sleep", lambda s: None)
+    sent = []
+
+    class B:
+        def call(self, ep, params=None):
+            sent.append(ep)
+            if ep == "api_v1_master_goods/search":
+                rows = [{"goods_id": "a", "goods_merchandise_id": "1", "stock_free_quantity": "0"},   # moved
+                        {"goods_id": "b", "goods_merchandise_id": "0", "stock_free_quantity": "3"},   # stocked
+                        {"goods_id": "c", "goods_merchandise_id": "0" if sent.count(ep) == 1 else "1", "stock_free_quantity": "0"}]
+                return {"data": rows}
+            if ep == "api_v1_master_goods/upload":
+                return {"que_id": "9"}
+            return {"data": [{"que_id": "9", "que_status_id": "2"}]}
+
+    items = [{"code": c, "value": "1", "expect": "0", "no_stock": True} for c in ("a", "b", "c")]
+    out = w.job_goods_merchandise_set({"items": items, "bulk": True, "drop_changed": True}, B())
+    assert out["dropped_moved"] == ["a"] and out["dropped_stocked"] == ["b"]
+    assert [r["code"] for r in out["results"]] == ["c"] and out["ok"]
+    assert sent.count("api_v1_master_goods/upload") == 1
