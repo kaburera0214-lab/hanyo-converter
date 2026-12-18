@@ -64,3 +64,29 @@ def test_stale_jobs_are_not_run():
     assert not w.job_is_stale({"id": "20261123_113500_apply_abc", "kind": "apply"}, now)
     assert w.job_is_stale({"id": "20261122_113500_ship_abc", "kind": "ship"}, now)      # 前日の出荷確定は実行しない
     assert not w.job_is_stale({"id": "manual", "kind": "ping"}, now)
+
+
+def test_find_banchi_sources():
+    """番地の補い（土日祝出荷・確認内容DG）。架空の住所で試す。"""
+    from batch.weekend_ship_ne import find_banchi, has_banchi
+    assert has_banchi("東京都千代田区丸の内1-1") and has_banchi("三丁目") and not has_banchi("東京都千代田区丸の内")
+    assert find_banchi("東京都千代田区丸の内", "", [])[0] is None
+    assert find_banchi("東京都千代田区丸の内", "ビル5階", [])[0] == "住所の欄"          # 建物名の欄に数字
+    src, n1, n2 = find_banchi("東京都千代田区丸の内", "", [("購入者の住所", "東京都千代田区丸の内2-3-4テストビル", "テストビル")])
+    assert (src, n1, n2) == ("購入者の住所", "東京都千代田区丸の内2-3-4", "テストビル")
+    src, n1, _ = find_banchi("東京都千代田区丸の内", "", [("備考", "100-0005東京都千代田区丸の内 3丁目5番 電話 0000", None)])
+    assert (src, n1) == ("備考", "東京都千代田区丸の内3丁目5番")
+    # 別の住所（頭が一致しない）は使わない
+    assert find_banchi("東京都千代田区丸の内", "", [("購入者の住所", "大阪府大阪市北区梅田1-1", "")])[0] is None
+    # 続きが番地でないものは使わない
+    assert find_banchi("東京都千代田区丸の内", "", [("備考", "東京都千代田区丸の内ビルへ", None)])[0] is None
+
+
+def test_address_only_inside_banchi():
+    with pytest.raises(ValueError):
+        w.update_xml({"receive_order_consignee_address1": "x"})
+    w._ALLOW_NOW.update(w.ADDRESS_FIELDS)
+    try:
+        assert "consignee_address1" in w.update_xml({"receive_order_consignee_address1": "x"})
+    finally:
+        w._ALLOW_NOW.clear()

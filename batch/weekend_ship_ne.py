@@ -185,7 +185,7 @@ def _now():
 
 def update_xml(fields):
     """update API の data（XML）。許可した項目だけを書く。"""
-    bad = sorted(set(fields) - UPDATABLE)
+    bad = sorted(set(fields) - UPDATABLE - _ALLOW_NOW)
     if bad:
         raise ValueError("更新を許していない項目です: {}".format(", ".join(bad)))
     parts = ["<{0}>{1}</{0}>".format(k, escape(str(v))) for k, v in fields.items()]
@@ -202,7 +202,7 @@ def bulk_update_xml(items):
     伝票ごとに最終更新日を付ける（NEが伝票ごとに照合し、違えば 020006）。"""
     out = ['<?xml version="1.0" encoding="utf-8"?><root>']
     for it in items:
-        bad = sorted(set(it["fields"]) - UPDATABLE)
+        bad = sorted(set(it["fields"]) - UPDATABLE - _ALLOW_NOW)
         if bad:
             raise ValueError("更新を許していない項目です: {}".format(", ".join(bad)))
         parts = "".join("<{0}>{1}</{0}>".format(k, escape(str(v))) for k, v in it["fields"].items())
@@ -987,6 +987,99 @@ def job_confirm_master(job, budget):
     return {"ok": True, "fields_ng": dead, "master": rows}
 
 
+# 送り先の住所は、PCからの指示（apply）では書けない。job_banchi の中でだけ一時的に許す
+# （送り先の番地が無い伝票に、同じ注文の別の欄・モールの情報から番地を補う。土日祝出荷 2026-12-18 ユーザー指示）
+ADDRESS_FIELDS = {"receive_order_consignee_address1", "receive_order_consignee_address2"}
+_ALLOW_NOW: set = set()
+
+_BANCHI_RE = None
+
+
+def has_banchi(s):
+    """住所に番地（数字・漢数字の丁目・番・号）があるか。"""
+    import re
+    global _BANCHI_RE
+    if _BANCHI_RE is None:
+        _BANCHI_RE = re.compile(r"[0-9０-９]|[一二三四五六七八九十百〇]+\s*(?:番地?|丁目|号|の)")
+    return bool(_BANCHI_RE.search(s or ""))
+
+
+def _squash(s):
+    return "".join(str(s or "").split()).replace("－", "-").replace("ー", "-").replace("‐", "-")
+
+
+def find_banchi(c1, c2, others):
+    """(番地の出どころ, 新しい住所1, 新しい住所2) / 見つからなければ (None, None, None)。
+    住所の欄にもう番地があれば ("住所の欄", c1, c2)。others: [(出どころの名前, 住所の文字列, 住所2 or None)]。
+    使う条件：今の住所1（空白を除く）がその文字列の頭に一致し、続きに番地があること（別の場所の住所を取り違えない）。
+    備考の中の文は、住所1の続きの番地の部分だけを取る（改行・空白・電話などの手前まで）。純関数（テスト対象）。"""
+    import re
+    if has_banchi("{}{}".format(c1 or "", c2 or "")):
+        return "住所の欄", c1, c2
+    base = _squash(c1)
+    if len(base) < 4:
+        return None, None, None
+    for name, text, text2 in others:
+        t = _squash(text)
+        i = t.find(base)
+        if i < 0:
+            continue
+        rest = t[i + len(base):]
+        m = re.match(r"[0-9０-９一二三四五六七八九十百〇][0-9０-９一二三四五六七八九十百〇丁目番地号の\-]*", rest)
+        if not m or not has_banchi(m.group(0)):
+            continue
+        new1 = (c1 or "").rstrip() + m.group(0)
+        new2 = c2 if (c2 or "").strip() or text2 is None else text2
+        return name, new1, new2
+    return None, None, None
+
+
+def job_banchi(job, budget):
+    """送り先の番地が無い伝票（確認内容DG）に、同じ注文の 建物名の欄・購入者の住所（郵便番号が同じとき）・備考・
+    モールの送り先（PCが渡す）から番地を補って、NEの送り先の住所を書き換える。見つからなければ書き換えない。
+    返すのは伝票ごとの 出どころ・書き換えたか だけ（住所はドライブの結果に出さない）。order_ids 必須。"""
+    ids = [str(x) for x in job.get("order_ids") or []][:100]
+    if not ids:
+        return {"ok": False, "error": "order_ids がありません"}
+    mall = {str(k): v for k, v in (job.get("mall") or {}).items()}
+    fields = ["receive_order_id", "receive_order_consignee_zip_code", "receive_order_consignee_address1",
+              "receive_order_consignee_address2", "receive_order_purchaser_zip_code", "receive_order_purchaser_address1",
+              "receive_order_purchaser_address2", "receive_order_note", "receive_order_last_modified_date"]
+    _, rows, dead = _alive_fields(budget, fields, {"receive_order_id-in": ",".join(ids)})
+    out, ops = [], []
+    for r in rows:
+        oid = str(r["receive_order_id"])
+        others = []
+        if mall.get(oid):
+            others.append(("モールの送り先", mall[oid], None))
+        if _squash(r.get("receive_order_purchaser_zip_code")).replace("-", "") == \
+                _squash(r.get("receive_order_consignee_zip_code")).replace("-", ""):
+            others.append(("購入者の住所", (r.get("receive_order_purchaser_address1") or "") +
+                           (r.get("receive_order_purchaser_address2") or ""), r.get("receive_order_purchaser_address2") or ""))
+        others.append(("備考", r.get("receive_order_note") or "", None))
+        src, n1, n2 = find_banchi(r.get("receive_order_consignee_address1"), r.get("receive_order_consignee_address2"), others)
+        x = {"order_id": oid, "source": src, "changed": False}
+        if src and src != "住所の欄":
+            ops.append({"order_id": oid, "last_modified": r.get("receive_order_last_modified_date"),
+                        "set": {"receive_order_consignee_address1": n1, "receive_order_consignee_address2": n2 or ""}})
+        out.append(x)
+    if ops:
+        _ALLOW_NOW.update(ADDRESS_FIELDS)
+        try:
+            res = job_apply({"ops": ops, "dry_run": job.get("dry_run")}, budget)
+        finally:
+            _ALLOW_NOW.clear()
+        got = {str(x["order_id"]): x for x in res.get("results", [])}
+        for x in out:
+            g = got.get(x["order_id"])
+            if g is not None:
+                x["changed"] = bool(g.get("ok")) and not g.get("dry_run")
+                x["would_change"] = bool(g.get("ok"))
+                if not g.get("ok"):
+                    x["error"] = g.get("detail") or g.get("error")
+    return {"ok": True, "fields_ng": dead, "orders": out}
+
+
 def job_order_notes(job, budget):
     """指定の伝票の 備考欄・店舗・支払方法・確認内容・郵便番号・時間帯（読むだけ）。確認待ち「備考欄を見て下さい」
     「郵便番号と住所」の中身を決まりで判定するため（土日祝出荷 src/kakunin.py）。氏名・住所は取らない。order_ids 必須（最大200件）。"""
@@ -1657,7 +1750,7 @@ def job_add_row(job, budget):
 
 JOBS = {"stock_adjust": job_stock_adjust, "goods_items": job_goods_items, "goods_item_set": job_goods_item_set, "goods_merchandise_set": job_goods_merchandise_set, "goods_register": job_goods_register, "goods_type_set": job_goods_type_set, "goods_cost_set": job_goods_cost_set, "kehin_fukkatsu": job_goods_merchandise_set, "open_rows": job_open_rows, "row_qty": job_row_qty, "add_row": job_add_row, "order_prep": job_order_prep, "order_upload": job_order_upload,
         "ping": job_ping, "snapshot": job_snapshot, "apply": job_apply, "ship": job_ship,
-        "holds": job_holds, "inspect": job_inspect, "fields": job_fields, "csvsrc": job_csvsrc, "history": job_history, "shipped_list": job_shipped_list, "confirm_peek": job_confirm_peek, "wait_reasons": job_wait_reasons, "confirm_stats": job_confirm_stats, "deposit_stats": job_deposit_stats, "yahoo_orders": job_yahoo_orders, "yahoo_item_peek": job_yahoo_item_peek, "yahoo_new_item": job_yahoo_new_item, "yahoo_upload_results": job_yahoo_upload_results, "dokon_peek": job_dokon_peek, "bundle": job_bundle, "unpaid_mall": job_unpaid_mall, "order_amounts": job_order_amounts, "order_notes": job_order_notes, "confirm_master": job_confirm_master, "exit": job_exit}
+        "holds": job_holds, "inspect": job_inspect, "fields": job_fields, "csvsrc": job_csvsrc, "history": job_history, "shipped_list": job_shipped_list, "confirm_peek": job_confirm_peek, "wait_reasons": job_wait_reasons, "confirm_stats": job_confirm_stats, "deposit_stats": job_deposit_stats, "yahoo_orders": job_yahoo_orders, "yahoo_item_peek": job_yahoo_item_peek, "yahoo_new_item": job_yahoo_new_item, "yahoo_upload_results": job_yahoo_upload_results, "dokon_peek": job_dokon_peek, "bundle": job_bundle, "unpaid_mall": job_unpaid_mall, "order_amounts": job_order_amounts, "order_notes": job_order_notes, "banchi": job_banchi, "confirm_master": job_confirm_master, "exit": job_exit}
 
 
 def run_job(job):
