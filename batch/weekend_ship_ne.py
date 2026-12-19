@@ -845,7 +845,7 @@ def job_confirm_peek(job, budget):
 
 
 # 起票済み（受注状態2）の伝票が、なぜ印刷待ちに進んでいないか（待つ理由）を見るための項目（読むだけ）
-WAIT_FIELDS = ["receive_order_id", "receive_order_shop_id", "receive_order_date", "receive_order_order_status_id",
+WAIT_FIELDS = ["receive_order_id", "receive_order_shop_id", "receive_order_shop_cut_form_id", "receive_order_date", "receive_order_order_status_id",
                "receive_order_confirm_check_id", "receive_order_confirm_ids", "receive_order_cancel_type_id",
                "receive_order_deposit_type_id", "receive_order_deposit_type_name", "receive_order_deposit_date",
                "receive_order_payment_method_id", "receive_order_payment_method_name",
