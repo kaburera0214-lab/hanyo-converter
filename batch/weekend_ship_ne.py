@@ -842,7 +842,9 @@ CONFIRM_FIELDS = ["receive_order_id", "receive_order_shop_id", "receive_order_sh
                   "receive_order_last_modified_date"]
 CONFIRM_ROW_FIELDS = ["receive_order_row_receive_order_id", "receive_order_row_no", "receive_order_row_goods_id",
                       "receive_order_row_goods_name", "receive_order_row_quantity", "receive_order_row_unit_price",
-                      "receive_order_row_cancel_flag"]
+                      "receive_order_row_cancel_flag",
+                      # ロミジュリで「全部出す」を選べるのは全部引当済みのときだけ（2026-12-19）
+                      "receive_order_row_stock_allocation_quantity"]
 
 
 _PREF_RE = None
