@@ -1700,8 +1700,10 @@ def job_open_rows(job, budget):
     return {"ok": True, "since": since, "orders": orders, "rows": rows}
 
 
-def row_update_xml(changes):
-    """受注明細の数・キャンセルだけを書く update の data（XML）。changes: [{row_no, quantity?|cancel?}]"""
+def row_update_xml(changes, recalc=False):
+    """受注明細の数・キャンセルだけを書く update の data（XML）。changes: [{row_no, quantity?|cancel?}]
+    recalc：同じ更新で再計算フラグも送る（明細を取り消しても、再計算を同じ更新で送らないと商品計・総合計が元のまま。
+    2026-12-19 伝票203216 で確かめた。画面で取り消した 202183 は取り消した明細を除いた金額になっていた）"""
     parts = []
     for c in changes:
         inner = []
@@ -1715,7 +1717,8 @@ def row_update_xml(changes):
         if not inner:
             raise ValueError("書く項目がありません")
         parts.append('<receive_order_row_no value="{}">{}</receive_order_row_no>'.format(int(c["row_no"]), "".join(inner)))
-    return ('<?xml version="1.0" encoding="utf-8"?><root><receiveorder_row>'
+    base = "<receiveorder_base><receive_order_recalculate_flag>1</receive_order_recalculate_flag></receiveorder_base>" if recalc else ""
+    return ('<?xml version="1.0" encoding="utf-8"?><root>' + base + '<receiveorder_row>'
             + "".join(parts) + "</receiveorder_row></root>")
 
 
@@ -1755,7 +1758,8 @@ def job_row_qty(job, budget):
                 budget.call(UPDATE_EP, {"receive_order_id": oid,
                                         "receive_order_last_modified_date": base["receive_order_last_modified_date"],
                                         "data": row_update_xml([{k: v for k, v in g.items()
-                                                                 if k in ("row_no", "quantity", "cancel")} for g in group])})
+                                                                 if k in ("row_no", "quantity", "cancel")} for g in group],
+                                                               recalc=bool(job.get("recalc")))})
                 res.update(ok=True)
             except Exception as exc:  # noqa: BLE001
                 res.update(ok=False, error=type(exc).__name__, detail=str(exc)[:300])
