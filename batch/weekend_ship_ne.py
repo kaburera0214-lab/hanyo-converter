@@ -123,6 +123,9 @@ UPDATABLE = {
     # （NE API：再計算フラグ 1 で商品計・税金・総合計を計算し直す）
     "receive_order_delivery_fee_amount",
     "receive_order_recalculate_flag",
+    # ロミジュリで他の商品を取り消したときの商品計（2026-12-19）。明細を取り消しても、再計算フラグでは商品計が
+    # 取り消した明細を含んだまま（伝票203216 で確かめた）。楽天の総請求額と同じになるよう商品計を書き、再計算フラグで総合計を合わせる
+    "receive_order_goods_amount",
     "receive_order_delivery_id",
     "receive_order_send_plan_date",
     "receive_order_worker_text",
