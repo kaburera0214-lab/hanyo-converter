@@ -63,6 +63,7 @@ SHIPPED_EP = "api_v1_receiveorder_base/shipped"
 # まとめて送る（1回1000件まで）。1件ずつだと本番の1日で約165回かかり、月1000回の無料枠を超えた（2026-11-22）
 BULK_UPDATE_EP = "api_v1_receiveorder_base/bulkupdate"
 BULK_SHIPPED_EP = "api_v1_receiveorder_base/bulkupdateshipped"
+RECEIPTED_EP = "api_v1_receiveorder_base/receipted"   # 納品書印刷待ち(20)→印刷済み。条件は印刷指示日が今日以前・キャンセルなし
 BULK_MAX = 1000
 
 POLL_SECONDS = 5           # 1回読むごとに shared_secret_reads に1行残る（5秒で1時間720行）。便種・個口の変更で
@@ -589,6 +590,46 @@ def job_ship(job, budget):
                 res[oid]["detail"] = "番号を入れたあとの確認で番号が合いません"
     results = list(res.values())
     return {"ok": all(r.get("ok") for r in results), "results": results, "dry_run": dry}
+
+
+def job_receipted(job, budget):
+    """納品書印刷待ち（受注状態20）の伝票を納品書印刷済みにする（NE API receipted）。order_ids（10件まで）。
+    締めの後に足した伝票を、倉庫のバーコード検品に乗せるため（2026-12-19 ユーザー指示・イレギュラー）。
+    20 以外は触らない。最終更新日は直前に読み直して渡し、終わったら状態を読み直して確かめる。"""
+    dry = bool(job.get("dry_run"))
+    ids = [str(x) for x in job.get("order_ids") or []][:10]
+    if not ids:
+        return {"ok": False, "error": "order_ids がありません"}
+    cur = _fresh_many(budget, ids)
+    res = []
+    for oid in ids:
+        c = cur.get(oid)
+        if not c:
+            res.append({"order_id": oid, "ok": False, "detail": "伝票が見つかりません"})
+            continue
+        if str(c.get("receive_order_order_status_id")) != "20":
+            res.append({"order_id": oid, "ok": False,
+                        "detail": "受注状態{}は納品書印刷待ちではありません".format(c.get("receive_order_order_status_id"))})
+            continue
+        if dry:
+            res.append({"order_id": oid, "ok": True, "dry_run": True})
+            continue
+        try:
+            budget.call(RECEIPTED_EP, {"receive_order_id": oid,
+                                       "receive_order_last_modified_date": c["receive_order_last_modified_date"]})
+            res.append({"order_id": oid, "ok": None})
+        except client.NEAuthError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            res.append({"order_id": oid, "ok": False, "detail": str(exc)[:300]})
+    todo = [r["order_id"] for r in res if r["ok"] is None]
+    if todo:
+        after = _fresh_many(budget, todo)
+        for r in res:
+            if r["ok"] is None:
+                st = str((after.get(r["order_id"]) or {}).get("receive_order_order_status_id"))
+                r.update(ok=(st == "40"), status=st)
+    return {"ok": all(r["ok"] for r in res), "results": res, "dry_run": dry}
 
 
 def job_holds(job, budget):
@@ -1788,7 +1829,7 @@ def job_add_row(job, budget):
 
 JOBS = {"stock_adjust": job_stock_adjust, "goods_items": job_goods_items, "supplier_master": job_supplier_master, "goods_item_set": job_goods_item_set, "goods_merchandise_set": job_goods_merchandise_set, "goods_register": job_goods_register, "goods_type_set": job_goods_type_set, "goods_cost_set": job_goods_cost_set, "kehin_fukkatsu": job_goods_merchandise_set, "open_rows": job_open_rows, "row_qty": job_row_qty, "add_row": job_add_row, "order_prep": job_order_prep, "order_upload": job_order_upload,
         "ping": job_ping, "snapshot": job_snapshot, "apply": job_apply, "ship": job_ship,
-        "holds": job_holds, "inspect": job_inspect, "fields": job_fields, "csvsrc": job_csvsrc, "history": job_history, "shipped_list": job_shipped_list, "confirm_peek": job_confirm_peek, "wait_reasons": job_wait_reasons, "confirm_stats": job_confirm_stats, "deposit_stats": job_deposit_stats, "yahoo_orders": job_yahoo_orders, "yahoo_item_peek": job_yahoo_item_peek, "yahoo_stock": job_yahoo_stock, "yahoo_new_item": job_yahoo_new_item, "yahoo_upload_results": job_yahoo_upload_results, "dokon_peek": job_dokon_peek, "bundle": job_bundle, "unpaid_mall": job_unpaid_mall, "order_amounts": job_order_amounts, "order_notes": job_order_notes, "banchi": job_banchi, "confirm_master": job_confirm_master, "exit": job_exit}
+        "holds": job_holds, "receipted": job_receipted, "inspect": job_inspect, "fields": job_fields, "csvsrc": job_csvsrc, "history": job_history, "shipped_list": job_shipped_list, "confirm_peek": job_confirm_peek, "wait_reasons": job_wait_reasons, "confirm_stats": job_confirm_stats, "deposit_stats": job_deposit_stats, "yahoo_orders": job_yahoo_orders, "yahoo_item_peek": job_yahoo_item_peek, "yahoo_stock": job_yahoo_stock, "yahoo_new_item": job_yahoo_new_item, "yahoo_upload_results": job_yahoo_upload_results, "dokon_peek": job_dokon_peek, "bundle": job_bundle, "unpaid_mall": job_unpaid_mall, "order_amounts": job_order_amounts, "order_notes": job_order_notes, "banchi": job_banchi, "confirm_master": job_confirm_master, "exit": job_exit}
 
 
 def run_job(job):
