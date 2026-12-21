@@ -234,7 +234,7 @@ if err:
     st.error(err)
 if not s:
     st.info("倉庫のPC（出荷ツール）がまだ動いていません。毎朝8:30ごろに準備ができます（平日も土日祝も）。"
-            "9:00を過ぎてもこの表示のままなら、Chatworkで管理者に連絡してください。")
+            "9:00を過ぎてもこの表示のままなら、管理者に電話してください。")
     st.stop()
 
 if s.get("dry_run"):
@@ -245,14 +245,18 @@ age = time.time() - float(s.get("published_ts") or 0)
 stale = age > 300 and s.get("status") not in ("done", "stopped")
 if stale:
     st.error("出荷ツール（倉庫のPC）が{:.0f}分間 動いていません。ボタンを押しても進みません。"
-             "Chatworkで管理者に連絡してください。".format(age / 60))
+             "{}に電話してください。".format(age / 60, s.get("call_to") or "管理者"))
 
 stopped = s.get("status") == "stopped"
 box = st.container(border=True)
 with box:
     if stopped:
-        st.markdown("### 🛑 ここで止めて、Chatworkを見てください")
-        st.write("管理者に連絡が届いています。このページのまま、ほかの操作はしないでください。")
+        # 文の正本は倉庫のPC（weekend-shipping の flow.stop_text）。電話する相手の名前もそこから来る
+        head, _, rest = (s.get("stopped_text") or "出荷ツールが止まりました。管理者に電話してください。").partition("\n")
+        st.markdown("### 🛑 " + head)
+        for line in rest.split("\n"):
+            st.write(line)
+        st.write("このページのまま、ほかの操作はしないでください。")
     else:
         if s.get("status") == "done":
             st.caption("今日の作業は終わりました")
