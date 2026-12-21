@@ -160,6 +160,50 @@ def wrap_checks(s):
                     st.rerun()
 
 
+def pay_checks(s):
+    """入金を確かめられない注文（倉庫のPCの pay_check.view）。伝票番号・モール・注文番号・理由だけで、氏名・住所は無い。
+    文と手順の正本は倉庫のPC。このページは答え（入金を確認できた／今日は出さない）と「保存した」を渡すだけ。"""
+    pc = s.get("pay_checks") or {}
+    items = pc.get("items") or []
+    if not items:
+        return
+    with st.container(border=True):
+        st.markdown("#### 💰 入金を確認できない注文")
+        if any(x.get("state") == "ask" for x in items):
+            st.error("📞 " + pc.get("text", ""))
+        for x in items:
+            st.markdown("**{}**".format(x.get("label", "")))
+            if x.get("state") != "ask":
+                st.caption(x.get("text", ""))
+                continue
+            key = "pay_{}_{}".format(s.get("run_id", ""), x.get("id"))
+            if st.session_state.get(key):
+                st.info("受け付けました。このあとはツールが進めます（数分かかることがあります）")
+                continue
+            for col, (label, ans, kind) in zip(st.columns(2), (("入金を確認できた → 出す", "paid", "primary"),
+                                                              ("今日は出さない", "skip", "secondary"))):
+                if col.button(label, key=key + "_" + ans, type=kind, use_container_width=True):
+                    send(day, "pay", s.get("step", ""), {"order": x.get("id"), "answer": ans})
+                    st.session_state[key] = True
+                    st.rerun()
+        save = pc.get("save")
+        if save:
+            st.warning("上の「保存してください」の注文だけ、もう一度NEで保存します。")
+            key = "paysave_{}_{}".format(s.get("run_id", ""), save.get("id", ""))
+            done = True
+            for i, x in enumerate(save.get("steps") or [], 1):
+                if not st.checkbox("{}. {}".format(i, x.get("text", "")), key="{}_{}".format(key, i)):
+                    done = False
+                if x.get("url"):
+                    st.link_button(x.get("label") or "開く", x["url"])
+            if save.get("pressed") or st.session_state.get(key):
+                st.info(save.get("msg") or "ファイルを確かめています…（数十秒かかることがあります）")
+            elif st.button("保存した", type="primary", use_container_width=True, key=key + "_go", disabled=not done):
+                send(day, "paysaved", s.get("step", ""))
+                st.session_state[key] = True
+                st.rerun()
+
+
 def pickup_panel(s):
     """ヤマトの集荷依頼（倉庫のPCの pickup.view）。件数・人数・目安を見て、終わる時刻を選ぶ。名前は出さない。
     時間帯とご要望の一文は倉庫のPCが決めて plan で渡す（このページに決まりを書かない）。"""
@@ -264,6 +308,7 @@ with box:
             st.caption("あなたの作業" if s.get("who") == "staff" else "ツールが作業中です（そのままお待ちください）")
         st.markdown("### " + s.get("title", ""))
         st.write(s.get("text", ""))
+        pay_checks(s)
         pickup_panel(s)
         air_checks(s)
         wrap_checks(s)
