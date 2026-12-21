@@ -239,3 +239,32 @@ def test_goods_merchandise_set_drop_changed_sends_the_rest_in_one_go(monkeypatch
     assert out["dropped_moved"] == ["a"] and out["dropped_stocked"] == ["b"]
     assert [r["code"] for r in out["results"]] == ["c"] and out["ok"]
     assert sent.count("api_v1_master_goods/upload") == 1
+
+
+def test_new_item_register_uses_guarded_register_and_sends_goods_type():
+    """新商品の登録（new-item-desk）は、既存の商品を上書きしない goods_register と同じ処理で、商品区分（受注発注）も送る。"""
+    assert w.JOBS["new_item_register"] is w.job_goods_register
+    assert w.REGISTER_FIELDS["syohin_kbn"] == "goods_type_id"
+    sent = []
+
+    class B:
+        n = 0
+
+        def call(self, ep, params=None):
+            if ep == "api_v1_master_goods/upload":
+                sent.append(params["data"])
+                return {"que_id": "q1"}
+            if ep == w.QUE_EP:
+                return {"data": [{"que_status_id": "2"}]}
+            B.n += 1
+            if B.n == 1:
+                return {"data": []}
+            return {"data": [{"goods_id": "x1", "goods_name": "新", "goods_selling_price": "100", "goods_type_id": "20"}]}
+    orig = w.time.sleep
+    w.time.sleep = lambda s: None
+    try:
+        out = w.job_goods_register({"items": [{"syohin_code": "x1", "syohin_name": "新", "baika_tnk": "100", "syohin_kbn": "20"}]}, B())
+    finally:
+        w.time.sleep = orig
+    assert out["ok"], out
+    assert "syohin_kbn" in sent[0].splitlines()[0] and sent[0].splitlines()[1].endswith(",20")
