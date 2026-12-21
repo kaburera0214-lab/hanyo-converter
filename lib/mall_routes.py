@@ -107,6 +107,13 @@ ROUTES = [
     # ══ 出品の経路（scope=LISTING・2026-12-17〜）══════════════════════
     # 本人の決まり：楽天にあって Yahoo に無い商品は登録する（ページの調整は全モールでそろえる）。
     # type=1（追加）は同じコードがあると書かなかった欄を消すので、getItem で「無い」と確かめてから送る。
+    # 2026-12-21 本人の決まり：無料ラッピングの有無は楽天に合わせる（楽天でやっているものだけやる）。
+    Route("Yahoo", "options", "選択肢（ラッピングなど）",
+          API, "uploadItemFile（項目指定）で選択肢の列だけを書き換え、reservePublishで反映予約します。",
+          api_symbol="lib.yahoo_api.item_upload:upload_field_specified",
+          checked="2026-12-21", scope=LISTING,
+          source="https://developer.yahoo.co.jp/webapi/shopping/uploadItemFile.html"),
+
     Route("Yahoo", "new_item", "新しい商品の出品",
           API, "uploadItemFile（追加）で登録し、reservePublishで反映予約します（コードが Yahoo に無いと確かめてから送り、"
                "getItemで読み直して確認します）。",
