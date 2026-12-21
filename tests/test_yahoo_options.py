@@ -35,3 +35,18 @@ def test_dry_run_sends_nothing(monkeypatch):
     from lib.yahoo_api import item_upload
     monkeypatch.setattr(item_upload, "upload_field_specified", lambda *a, **k: pytest.fail("送ってはいけない"))
     assert w.job_yahoo_options({"rows": [{"code": "a", "options": ""}], "dry_run": True}, None)["count"] == 1
+
+
+def test_columns_refuse_price_and_missing_value():
+    with pytest.raises(ValueError):
+        w.yahoo_columns_csv([{"code": "a", "price": "1"}], ["price"])
+    with pytest.raises(ValueError):
+        w.yahoo_columns_csv([{"code": "a", "caption": "x"}], ["caption", "sp-additional"])
+
+
+def test_item_text_error_is_not_empty(monkeypatch):
+    from lib.yahoo_api import new_item
+    monkeypatch.setattr(new_item, "peek", lambda c, max_len=2000: {"code": c, "error": "HTTP 500"} if c == "b"
+                        else {"ItemCode": c, "Caption": "あ" * 5000})
+    r = w.job_yahoo_item_text({"codes": ["a", "b"]}, None)
+    assert not r["ok"] and list(r["errors"]) == ["b"] and len(r["texts"]["a"]["caption"]) == 5000

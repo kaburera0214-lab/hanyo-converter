@@ -976,28 +976,39 @@ def job_yahoo_stock(job, budget):
 YAHOO_OPTIONS_MAX = 300
 
 
-def yahoo_options_csv(rows):
-    """rows=[{code, options}] → 項目指定（type=4）用の CSV bytes。列は code と options だけ（他の項目には触らない）。
-    空の options は「選択肢なし」にする指定。変換できない文字はここで落とす（化けたまま出さない）。"""
+# 項目指定で書き換えてよい列（CSVの列名 → getItem のタグ名）。価格・公開・在庫などは入れない
+YAHOO_TEXT_COLUMNS = {"options": None, "caption": "Caption", "sp-additional": "SpAdditional",
+                      "explanation": "Explanation", "additional1": "Additional1"}
+
+
+def yahoo_columns_csv(rows, columns):
+    """rows=[{code, 列: 値}] → 項目指定（type=4）用の CSV bytes。列は code と columns だけ（他の項目には触らない）。
+    空文字は「空にする」指定なので、列が欠けている行は落とす。変換できない文字もここで落とす（化けたまま出さない）。"""
+    if not columns or any(c not in YAHOO_TEXT_COLUMNS for c in columns):
+        raise ValueError("書き換えてよい列ではありません")
     if not rows or len(rows) > YAHOO_OPTIONS_MAX:
         raise ValueError("rows は1〜{}件です".format(YAHOO_OPTIONS_MAX))
     codes = [str(r.get("code") or "").strip() for r in rows]
     if not all(codes) or len(set(codes)) != len(codes):
         raise ValueError("code が空か重複しています")
-    if any(not isinstance(r.get("options"), str) for r in rows):
-        raise ValueError("options がありません（消すときは空文字を明示する）")
+    if any(not isinstance(r.get(c), str) for r in rows for c in columns):
+        raise ValueError("値がありません（消すときは空文字を明示する）")
     buf = io.StringIO()
     w = csv.writer(buf, lineterminator="\r\n")
-    w.writerow(["code", "options"])
-    w.writerows([c, r["options"]] for c, r in zip(codes, rows))
+    w.writerow(["code"] + list(columns))
+    w.writerows([code] + [r[c] for c in columns] for code, r in zip(codes, rows))
     return buf.getvalue().encode("cp932")
 
 
+def yahoo_options_csv(rows):
+    return yahoo_columns_csv(rows, ["options"])
+
+
 def job_yahoo_options(job, budget):
-    """Yahoo の商品の選択肢（options）だけを項目指定で書き換え、反映を予約する（NE API は使わない）。
-    受け付けは反映の完了ではない。確かめるのは yahoo_upload_results と yahoo-leadtime-dump の読み直しで。"""
+    """Yahoo の商品の選択肢・説明文の列だけを項目指定で書き換え、反映を予約する（NE API は使わない）。
+    columns を省けば options だけ。受け付けは反映の完了ではない。確かめるのは yahoo_upload_results と読み直しで。"""
     from lib.yahoo_api import item_upload, items as yitems
-    body = yahoo_options_csv(job.get("rows") or [])
+    body = yahoo_columns_csv(job.get("rows") or [], job.get("columns") or ["options"])
     if job.get("dry_run"):
         return {"ok": True, "dry_run": True, "count": len(job["rows"]), "bytes": len(body)}
     ok, errors = item_upload.upload_field_specified(body, "options.csv")
@@ -1006,6 +1017,26 @@ def job_yahoo_options(job, budget):
     time.sleep(30)
     pub_ok, _busy, errs = yitems.reserve_publish_retry()
     return {"ok": bool(pub_ok), "count": len(job["rows"]), "publish_errors": [str(e)[:200] for e in errs[:3]]}
+
+
+def job_yahoo_item_text(job, budget):
+    """Yahoo の商品の説明文を省略なしで読む（読むだけ）。1件でも読めなければ ok=False（空と区別する）。"""
+    from lib.yahoo_api import new_item
+    codes = [str(c).strip() for c in job.get("codes") or []]
+    if not codes or len(codes) > YAHOO_OPTIONS_MAX:
+        return {"ok": False, "error": "codes は1〜{}件です".format(YAHOO_OPTIONS_MAX)}
+    tags = {c: t for c, t in YAHOO_TEXT_COLUMNS.items() if t}
+    out, errors = {}, {}
+    for code in codes:
+        try:
+            got = new_item.peek(code, max_len=None)
+            if got.get("error") or not got.get("ItemCode"):
+                errors[code] = got.get("error") or "商品が返りません"
+            else:
+                out[code] = {c: got.get(t, "") for c, t in tags.items()}
+        except Exception as exc:  # noqa: BLE001
+            errors[code] = "{}: {}".format(type(exc).__name__, str(exc)[:200])
+    return {"ok": not errors, "texts": out, "errors": errors}
 
 
 def job_yahoo_upload_results(job, budget):
@@ -1876,7 +1907,7 @@ def job_add_row(job, budget):
 
 JOBS = {"stock_adjust": job_stock_adjust, "goods_items": job_goods_items, "supplier_master": job_supplier_master, "goods_item_set": job_goods_item_set, "goods_merchandise_set": job_goods_merchandise_set, "goods_register": job_goods_register, "goods_type_set": job_goods_type_set, "goods_cost_set": job_goods_cost_set, "kehin_fukkatsu": job_goods_merchandise_set, "open_rows": job_open_rows, "row_qty": job_row_qty, "add_row": job_add_row, "order_prep": job_order_prep, "order_upload": job_order_upload,
         "ping": job_ping, "snapshot": job_snapshot, "apply": job_apply, "ship": job_ship,
-        "holds": job_holds, "receipted": job_receipted, "inspect": job_inspect, "fields": job_fields, "csvsrc": job_csvsrc, "history": job_history, "shipped_list": job_shipped_list, "confirm_peek": job_confirm_peek, "wait_reasons": job_wait_reasons, "confirm_stats": job_confirm_stats, "deposit_stats": job_deposit_stats, "yahoo_orders": job_yahoo_orders, "yahoo_item_peek": job_yahoo_item_peek, "yahoo_stock": job_yahoo_stock, "yahoo_new_item": job_yahoo_new_item, "yahoo_upload_results": job_yahoo_upload_results, "yahoo_options": job_yahoo_options, "dokon_peek": job_dokon_peek, "bundle": job_bundle, "unpaid_mall": job_unpaid_mall, "order_amounts": job_order_amounts, "order_notes": job_order_notes, "banchi": job_banchi, "confirm_master": job_confirm_master, "exit": job_exit}
+        "holds": job_holds, "receipted": job_receipted, "inspect": job_inspect, "fields": job_fields, "csvsrc": job_csvsrc, "history": job_history, "shipped_list": job_shipped_list, "confirm_peek": job_confirm_peek, "wait_reasons": job_wait_reasons, "confirm_stats": job_confirm_stats, "deposit_stats": job_deposit_stats, "yahoo_orders": job_yahoo_orders, "yahoo_item_peek": job_yahoo_item_peek, "yahoo_stock": job_yahoo_stock, "yahoo_new_item": job_yahoo_new_item, "yahoo_upload_results": job_yahoo_upload_results, "yahoo_options": job_yahoo_options, "yahoo_item_text": job_yahoo_item_text, "dokon_peek": job_dokon_peek, "bundle": job_bundle, "unpaid_mall": job_unpaid_mall, "order_amounts": job_order_amounts, "order_notes": job_order_notes, "banchi": job_banchi, "confirm_master": job_confirm_master, "exit": job_exit}
 
 
 def run_job(job):

@@ -144,8 +144,8 @@ def add_new(item, dry_run=False, image_urls=()):
     return {"ok": True, "dry_run": False, "errors": [], "images": images}
 
 
-def peek(code):
-    """手本にする既存の商品を getItem で読む（読むだけ）。タグ名→最初の値。"""
+def peek(code, max_len=2000):
+    """手本にする既存の商品を getItem で読む（読むだけ）。タグ名→最初の値。max_len=None で省略なし。"""
     import xml.etree.ElementTree as ET
     seller = client.seller_id()
     category_repair._rate_limit("getItem")
@@ -158,7 +158,7 @@ def peek(code):
         k = el.tag.split("}")[-1]
         v = (el.text or "").strip()
         if v and k not in out:
-            out[k] = v[:2000]
+            out[k] = v[:max_len]
     return out
 
 
