@@ -3,7 +3,7 @@
 便種・個口の変更（pages/24）：倉庫のPCの担当が止まった・起き直したときの画面（2026-11-24）。
 
 担当は止まると1分後に起き直すが、止まっていた間の依頼は拾わない。画面が「もう一度押して」と出し、
-起き直せないとき（上限・PCが落ちている）は管理者のChatworkへ直接知らせる。
+起き直せないとき（上限・PCが落ちている）は「管理者に電話してください」と出す。
 """
 import datetime
 import json
@@ -87,7 +87,7 @@ def test_実行の途中で起き直したら確かめ直しを案内する(setu
     assert "実行の途中で起き直しました" in _texts(at)
 
 
-def test_担当が動いていなければ管理者に1回だけ知らせる(setup):
+def test_担当が動いていなければ管理者への電話を案内する(setup):
     at, box = setup
     old = time.time() - 900
     box["state"] = {"requests": {"abc123": {"status": "checking"}}, "started_ts": old, "published_ts": old}
@@ -95,8 +95,8 @@ def test_担当が動いていなければ管理者に1回だけ知らせる(set
     at.run()
     at.run()
     assert not at.exception, at.exception
-    assert "管理者にChatworkで知らせました" in _texts(at)
-    assert len(box["told"]) == 1
+    assert "管理者に電話してください" in _texts(at)
+    assert box["told"] == []
 
 
 def test_起こし直しの上限なら止めていると出す(setup):

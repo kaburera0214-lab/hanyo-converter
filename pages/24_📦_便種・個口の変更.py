@@ -132,7 +132,7 @@ if err:
     st.error(err)
 # 倉庫のPCの担当が止まったとき（2026-11-24 ユーザー決定）。担当は1分後に自動で起き直す（1日10回まで）。
 # 起き直した担当は止まっていた間の依頼を拾わないので、ここで「もう一度押して」と出す。
-# 起き直せないとき（上限・PCが落ちている）は、ここから倉庫とのグループへ【自動通知】で管理者に知らせる（稼働監視の赤には頼らない）
+# 起き直せないとき（上限・PCが落ちている）は、画面で「管理者に電話してください」と出す（2026-12-21 ユーザー決定）
 now_h = datetime.datetime.now(JST).hour
 stale = bool(s) and time.time() - float(s.get("published_ts") or 0) > 300
 gave_up = bool(s) and bool(s.get("gave_up"))
@@ -141,29 +141,14 @@ restarted = bool(req and s and not gave_up and not stale
                  and req["req_id"] not in (s.get("requests") or {}))
 
 
-def _tell_admin(why):
-    """依頼が止まっているときだけ、依頼ごとに1回。"""
-    key = "chg_admin_told_" + req["req_id"]
-    if st.session_state.get(key):
-        return True
-    from lib.notify import chatwork
-    # 管理者が見ている倉庫とのグループへ【自動通知】（2026-12-14〜。マイチャットは見ていない）
-    ok = chatwork.alert_room("[info][title]便種・個口の変更：伝票{}の依頼が進みません[/title]{}[/info]".format(
-        req["order_id"], why))
-    st.session_state[key] = ok
-    return ok
-
-
 if req and not (8 <= now_h < 20):
     st.warning("便種・個口の変更の受付は 8:00〜20:00 です。")
 elif req and gave_up:
-    st.error("倉庫のPC（変更の担当）が今日何度も止まったため、止めています。管理者にChatworkで知らせてあります。")
+    st.error("倉庫のPC（変更の担当）が今日何度も止まったため、止めています。管理者に電話してください。")
 elif req and (stale or not s) and not err:
-    told = _tell_admin("倉庫のPCの担当が5分以上動いていません（PCが止まっている可能性）")
-    st.error("倉庫のPC（変更の担当）が5分以上動いていません。"
-             + ("管理者にChatworkで知らせました。" if told else "Chatworkで管理者に連絡してください。"))
+    st.error("倉庫のPC（変更の担当）が5分以上動いていません。管理者に電話してください。")
 elif stale:
-    st.error("倉庫のPC（変更の担当）が5分以上動いていません。Chatworkで管理者に連絡してください。")
+    st.error("倉庫のPC（変更の担当）が5分以上動いていません。管理者に電話してください。")
 if restarted:
     if req.get("te"):
         # Team EC は「目標の状態」で動くので、押し直しても二重には出ない（済んでいれば「変更なし」になる）

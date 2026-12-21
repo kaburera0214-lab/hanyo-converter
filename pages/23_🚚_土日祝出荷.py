@@ -87,7 +87,7 @@ def send(day_s, cmd, step, extra=None):
 AIR_LI = ("リチウム電池が入っている（入っているかもしれない）荷物です。集荷のドライバーに「リチウム電池入り」と伝えて渡してください"
           "（飛行機に載らず船・トラックで運ばれ、届くまで1〜7日ほど多くかかります）")
 AIR_STATE = {"lithium": "送り状と納品書をこのあと刷ります。" + AIR_LI,
-             "failed": "送り状を何度か試して出せませんでした。管理者に知らせています。この伝票はそのまま置いておいてください",
+             "failed": "送り状を出せていません。管理者に電話してください。この伝票はそのまま置いておいてください",
              "done": "送り状と納品書を刷りました。ほかの伝票と一緒に出荷してください"}
 
 
@@ -162,7 +162,7 @@ def wrap_checks(s):
 
 def pay_checks(s):
     """入金を確かめられない注文（倉庫のPCの pay_check.view）。伝票番号・モール・注文番号・理由だけで、氏名・住所は無い。
-    文と手順の正本は倉庫のPC。このページは答え（入金を確認できた／今日は出さない）と「保存した」を渡すだけ。"""
+    文と手順の正本は倉庫のPC。このページは答え（入金を確認できた／今日は出さない）を渡すだけ。"""
     pc = s.get("pay_checks") or {}
     items = pc.get("items") or []
     if not items:
@@ -186,22 +186,6 @@ def pay_checks(s):
                     send(day, "pay", s.get("step", ""), {"order": x.get("id"), "answer": ans})
                     st.session_state[key] = True
                     st.rerun()
-        save = pc.get("save")
-        if save:
-            st.warning("上の「保存してください」の注文だけ、もう一度NEで保存します。")
-            key = "paysave_{}_{}".format(s.get("run_id", ""), save.get("id", ""))
-            done = True
-            for i, x in enumerate(save.get("steps") or [], 1):
-                if not st.checkbox("{}. {}".format(i, x.get("text", "")), key="{}_{}".format(key, i)):
-                    done = False
-                if x.get("url"):
-                    st.link_button(x.get("label") or "開く", x["url"])
-            if save.get("pressed") or st.session_state.get(key):
-                st.info(save.get("msg") or "ファイルを確かめています…（数十秒かかることがあります）")
-            elif st.button("保存した", type="primary", use_container_width=True, key=key + "_go", disabled=not done):
-                send(day, "paysaved", s.get("step", ""))
-                st.session_state[key] = True
-                st.rerun()
 
 
 def pickup_panel(s):
