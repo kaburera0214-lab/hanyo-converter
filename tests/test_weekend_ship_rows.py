@@ -268,3 +268,24 @@ def test_new_item_register_uses_guarded_register_and_sends_goods_type():
         w.time.sleep = orig
     assert out["ok"], out
     assert "syohin_kbn" in sent[0].splitlines()[0] and sent[0].splitlines()[1].endswith(",20")
+
+
+def test_goods_name_set_adds_mark_and_stops_when_name_moved(monkeypatch):
+    """商品名の頭に印を付ける。今の名前が思っていたものと違えば何も送らない（2026-12-22）"""
+    monkeypatch.setattr(w.time, "sleep", lambda s: None)
+    state, sent = {"t1": "商品A"}, []
+
+    class B:
+        def call(self, ep, params=None):
+            if ep.endswith("upload"):
+                sent.append(params["data"])
+                state["t1"] = "【P】商品A"
+                return {"que_id": "9"}
+            if "que" in ep:
+                return {"data": [{"que_status_id": "2"}]}
+            return {"data": [{"goods_id": "t1", "goods_name": state["t1"]}]}
+    item = {"code": "t1", "expect": "商品A", "value": "【P】商品A"}
+    assert w.job_goods_name_set({"items": [item]}, B())["ok"]
+    assert "syohin_name" in sent[0] and "【P】商品A" in sent[0]
+    again = w.job_goods_name_set({"items": [item]}, B())
+    assert again["error"] == "moved" and len(sent) == 1
