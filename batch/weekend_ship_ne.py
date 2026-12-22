@@ -973,6 +973,45 @@ def job_yahoo_stock(job, budget):
     return {"ok": True, "asked": len(codes), "rows": rows, "errors": errors[:20]}
 
 
+# 商品データCSV（downloadRequest type=1）から返してよい列。説明文など大きい列は入れない
+YAHOO_CSV_COLUMNS = ("code", "sub-code", "name", "display", "options", "price", "sale-price", "member-price", "original-price",
+                     "delivery", "postage-set", "lead-time-instock", "product-category", "path", "jan")
+
+
+def pick_csv_columns(text, columns):
+    """商品データCSVの文字列 → (返す行, CSVに無かった列)"""
+    if not columns or any(c not in YAHOO_CSV_COLUMNS for c in columns):
+        raise ValueError("返してよい列ではありません")
+    rows = list(csv.DictReader(io.StringIO(text)))
+    if not rows:
+        raise ValueError("商品データが0件です")
+    have = [c for c in columns if c in rows[0]]
+    return [{c: r[c] for c in have} for r in rows], [c for c in columns if c not in rows[0]]
+
+
+def job_yahoo_item_csv(job, budget):
+    """Yahoo の全商品の商品データを一括で読む（読むだけ・NE API は使わない）。1商品ずつ getItem すると1,000件で1時間かかるため。
+    action="request" で作成を頼み、できたら action="get" と columns で受け取る（作成は数分・非同期）。list は作成済みの一覧。"""
+    from batch import yahoo_leadtime_dump as dump
+    from lib.yahoo_api import client, items as yitems
+    seller = client.seller_id()
+    if job.get("action") == "request":
+        yitems._post("/downloadRequest", {"seller_id": seller, "type": 1})
+        return {"ok": True, "requested": True}
+    files = dump._created_files(seller)
+    if job.get("action") != "get":
+        return {"ok": True, "files": files}
+    r = dump._get("/downloadSubmit", {"seller_id": seller, "type": 1})
+    if r.status_code >= 400:
+        return {"ok": False, "error": f"downloadSubmit HTTP {r.status_code}", "files": files}
+    try:
+        text = r.content.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = r.content.decode("cp932")
+    rows, missing = pick_csv_columns(text, job.get("columns") or ["code", "price"])
+    return {"ok": True, "files": files, "missing": missing, "rows": rows}
+
+
 YAHOO_OPTIONS_MAX = 300
 
 
@@ -1993,7 +2032,7 @@ def job_add_row(job, budget):
 
 JOBS = {"stock_adjust": job_stock_adjust, "goods_items": job_goods_items, "supplier_master": job_supplier_master, "goods_item_set": job_goods_item_set, "goods_merchandise_set": job_goods_merchandise_set, "goods_register": job_goods_register, "new_item_register": job_goods_register, "goods_type_set": job_goods_type_set, "goods_cost_set": job_goods_cost_set, "goods_name_set": job_goods_name_set, "kehin_fukkatsu": job_goods_merchandise_set, "open_rows": job_open_rows, "row_qty": job_row_qty, "add_row": job_add_row, "order_prep": job_order_prep, "order_upload": job_order_upload,
         "ping": job_ping, "snapshot": job_snapshot, "apply": job_apply, "ship": job_ship,
-        "holds": job_holds, "receipted": job_receipted, "inspect": job_inspect, "fields": job_fields, "csvsrc": job_csvsrc, "history": job_history, "shipped_list": job_shipped_list, "confirm_peek": job_confirm_peek, "wait_reasons": job_wait_reasons, "confirm_stats": job_confirm_stats, "deposit_stats": job_deposit_stats, "yahoo_orders": job_yahoo_orders, "yahoo_item_peek": job_yahoo_item_peek, "yahoo_stock": job_yahoo_stock, "yahoo_new_item": job_yahoo_new_item, "yahoo_upload_results": job_yahoo_upload_results, "yahoo_options": job_yahoo_options, "yahoo_variants": job_yahoo_variants, "yahoo_item_text": job_yahoo_item_text, "dokon_peek": job_dokon_peek, "bundle": job_bundle, "unpaid_mall": job_unpaid_mall, "order_amounts": job_order_amounts, "order_notes": job_order_notes, "banchi": job_banchi, "confirm_master": job_confirm_master, "exit": job_exit}
+        "holds": job_holds, "receipted": job_receipted, "inspect": job_inspect, "fields": job_fields, "csvsrc": job_csvsrc, "history": job_history, "shipped_list": job_shipped_list, "confirm_peek": job_confirm_peek, "wait_reasons": job_wait_reasons, "confirm_stats": job_confirm_stats, "deposit_stats": job_deposit_stats, "yahoo_orders": job_yahoo_orders, "yahoo_item_peek": job_yahoo_item_peek, "yahoo_stock": job_yahoo_stock, "yahoo_item_csv": job_yahoo_item_csv, "yahoo_new_item": job_yahoo_new_item, "yahoo_upload_results": job_yahoo_upload_results, "yahoo_options": job_yahoo_options, "yahoo_variants": job_yahoo_variants, "yahoo_item_text": job_yahoo_item_text, "dokon_peek": job_dokon_peek, "bundle": job_bundle, "unpaid_mall": job_unpaid_mall, "order_amounts": job_order_amounts, "order_notes": job_order_notes, "banchi": job_banchi, "confirm_master": job_confirm_master, "exit": job_exit}
 
 
 def run_job(job):
