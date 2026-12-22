@@ -14,7 +14,7 @@ class y:      # noqa: N801
 _ns: dict = {}
 exec(re.search(r"^NO_TOUCH = .*$", _SRC, re.M).group(0), _ns)
 exec(_SRC[_SRC.index("def sub_codes("):_SRC.index("def show_recovered(")], _ns)
-for _k in ("show_plan", "LT_ORDER", "LT_STOCK"):
+for _k in ("show_plan", "targets", "leadtime_plan", "LT_ORDER", "LT_STOCK"):
     setattr(y, _k, staticmethod(_ns[_k]) if callable(_ns[_k]) else _ns[_k])
 
 
@@ -36,3 +36,25 @@ def test_自分たちが隠して売れる区分に戻ったものだけ戻す()
 def test_公開中のものは送らない():
     rows = [{"code": "a", "sub-code": "", "display": "1", "lead-time-instock": "17"}]
     assert y.show_plan(rows, {"a"}, {"a": _ne("受注発注", "取扱中")}, {}) == []
+
+
+def _mixed(display, lead):
+    ne = {"p-1": _ne("通常", "ﾒｰｶｰ取扱中止"), "p-2": _ne("受注発注", "取扱中")}
+    return [{"code": "p", "sub-code": "色:赤=p-1&色:青=p-2", "display": display, "lead-time-instock": lead}], ne
+
+
+def test_注文を受けられる色が残っていれば隠さず_発送日は取り寄せのまま():
+    rows, ne = _mixed("1", "8")
+    assert _ns["sub_codes"](rows[0]["sub-code"]) == ["p-1", "p-2"]
+    assert y.targets(rows, ne, {}) == ([], 0)
+    assert y.leadtime_plan(rows, ne, {}) == []
+    rows, ne = _mixed("0", "8")
+    assert y.show_plan(rows, {"p"}, ne, {}) == [("p", "8")]
+    rows, ne = _mixed("0", "")
+    assert y.show_plan(rows, {"p"}, ne, {}) == [("p", y.LT_ORDER)]
+
+
+def test_全部の色が廃盤で在庫0なら隠す():
+    ne = {"p-1": _ne("通常", "ﾒｰｶｰ取扱中止"), "p-2": _ne("通常", "ﾒｰｶｰ取扱中止")}
+    rows = [{"code": "p", "sub-code": "色:赤=p-1&色:青=p-2", "display": "1", "lead-time-instock": "4"}]
+    assert y.targets(rows, ne, {}) == (["p"], 0)

@@ -78,6 +78,9 @@ def targets(yrows, ne, sets):
             continue
         if rows[0].get("仕入先コード") in NO_TOUCH:
             continue
+        # 注文を受けられる選択肢（受発注）が1つでもあれば隠さない。show_plan と同じ基準にしないと、戻した商品をまた隠す（2026-12-22）
+        if has_order_choice(codes, ne, sets):
+            continue
         if any(int(float(x.get("フリー在庫数") or 0)) > 0 for x in rows):
             continue
         out.append(r["code"])
@@ -105,6 +108,11 @@ def ne_class(rows):
     return None
 
 
+def has_order_choice(codes, ne, sets):
+    """選択肢（SKU）のうち、注文を受けてから取り寄せるもの（受発注）が1つでもあるか"""
+    return any(ne_class([ne[c]] if c in ne else [ne.get(x) for x in sets.get(c, [None])]) == "受発注" for c in codes)
+
+
 def leadtime_plan(yrows, ne, sets):
     """NE区分と食い違う公開中商品の発送日（2026-12-14 楽天と同じ決まり：受発注→取寄せ・在庫品と廃盤在庫あり→在庫の発送日・空欄→入れる）。
     受発注は 17（12〜14日）、fuji で始まる仕入先は直送なので 8（5〜7日）。欠品と NO_TOUCH の仕入先は触らない"""
@@ -117,6 +125,9 @@ def leadtime_plan(yrows, ne, sets):
         for c in codes:
             rows += [ne[c]] if c in ne else [ne.get(x) for x in sets.get(c, [None])]
         cls = ne_class(rows)
+        # Yahooの発送日は商品に1つ。廃盤の色と混ざっていても、取り寄せる色があれば取り寄せの日数にする（翌日発送と出さない。2026-12-22）
+        if cls is not None and has_order_choice(codes, ne, sets):
+            cls = "受発注"
         if cls in (None, "欠品"):
             continue
         sup = (rows[0].get("仕入先コード") or "").lower()
