@@ -1020,22 +1020,29 @@ def job_yahoo_options(job, budget):
 
 
 # 選択肢の入れ替え（色を足す・在庫連携のコードを替える）で書き換えてよい列。説明文は YAHOO_TEXT_COLUMNS のほう
-YAHOO_VARIANT_COLUMNS = ("options", "sub-code", "price", "member-price", "display", "lead-time-instock", "item-image-urls", "product-category")
+YAHOO_VARIANT_COLUMNS = ("options", "sub-code", "price", "member-price", "display", "lead-time-instock", "item-image-urls", "product-category",
+                         "delivery", "postage-set")
 YAHOO_VARIANT_MAX = 10
+# 公開・発送日・送料だけを直すとき（値が決まった番号しか無い列）は、まとめて送れる
+YAHOO_SETTING_COLUMNS = {"display": {"0", "1"}, "delivery": {"0", "1"}, "postage-set": None, "lead-time-instock": None}
+YAHOO_SETTING_MAX = 300
 
 
 def yahoo_variants_csv(rows):
     """rows=[{code, 列: 値}] → 項目指定（type=4）用の CSV bytes。全行が同じ列を持つこと・空の値は受けない（消さないため）。
     価格を変えるときは会員価格も一緒に送る（会員価格が価格以上だと弾かれる）。"""
-    if not rows or len(rows) > YAHOO_VARIANT_MAX:
-        raise ValueError("rows は1〜{}件です".format(YAHOO_VARIANT_MAX))
-    columns = [k for k in rows[0] if k != "code"]
+    columns = [k for k in rows[0] if k != "code"] if rows else []
+    most = YAHOO_SETTING_MAX if columns and set(columns) <= set(YAHOO_SETTING_COLUMNS) else YAHOO_VARIANT_MAX
+    if not rows or len(rows) > most:
+        raise ValueError("rows は1〜{}件です".format(most))
     if not columns or any(c not in YAHOO_VARIANT_COLUMNS for c in columns):
         raise ValueError("書き換えてよい列ではありません")
     if any(set(r) != set(rows[0]) or not all(isinstance(v, str) and v.strip() for v in r.values()) for r in rows):
         raise ValueError("列がそろっていないか、空の値があります")
     if len({r["code"] for r in rows}) != len(rows):
         raise ValueError("code が重複しています")
+    if any(c in r and (not r[c].isdigit() or ok and r[c] not in ok) for r in rows for c, ok in YAHOO_SETTING_COLUMNS.items()):
+        raise ValueError("公開・送料・発送日は決まった番号で送ります")
     # 公式の項目表（2026-12-22 確認）：個別商品コード・オプション・プロダクトカテゴリはセットで指定する
     if "sub-code" in columns and not {"options", "product-category"} <= set(columns):
         raise ValueError("sub-code は options・product-category と組で送ります")

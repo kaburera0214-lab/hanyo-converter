@@ -24,3 +24,14 @@ def test_only_given_columns():
 def test_rejects(bad):
     with pytest.raises(ValueError):
         w.yahoo_variants_csv(bad)
+
+
+def test_settings_only_can_be_sent_in_bulk():
+    """公開・送料・発送日だけなら300件まで。ほかの列が混ざれば今までどおり10件まで。"""
+    one = {"display": "1", "delivery": "0", "postage-set": "1", "lead-time-instock": "4"}
+    rows = [{"code": f"x{i}", **one} for i in range(300)]
+    assert w.yahoo_variants_csv(rows).decode("cp932").splitlines()[0] == "code,display,delivery,postage-set,lead-time-instock"
+    for bad in (rows + [{"code": "y", **one}], [{"code": f"x{i}", "options": "a", "display": "1"} for i in range(11)],
+                [{"code": "x", **one, "delivery": "2"}], [{"code": "x", **one, "display": "公開"}], [{"code": "x", "postage-set": "a"}]):
+        with pytest.raises(ValueError):
+            w.yahoo_variants_csv(bad)
