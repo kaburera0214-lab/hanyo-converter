@@ -1519,14 +1519,16 @@ REGISTER_FIELDS = {"syohin_code": "goods_id", "syohin_name": "goods_name", "jan_
                    "sire_code": "goods_supplier_id", "genka_tnk": "goods_cost_price", "baika_tnk": "goods_selling_price",
                    "org1": "goods_1_item",
                    # 商品区分（0=通常 / 20=受注発注）。新商品の登録（AIworkspace/new-item-desk）は受注発注で作る（2026-12-22）
-                   "syohin_kbn": "goods_type_id"}
+                   "syohin_kbn": "goods_type_id",
+                   # 型番（仕入先の品番）。発注のときに仕入先へ伝える番号（2026-12-22）
+                   "kataban": "goods_model_number"}
 # NEが登録時に必須とする列（2026-12-17 実際に送って「売価は必須です」で弾かれた）
 REGISTER_REQUIRED = ("syohin_code", "syohin_name", "baika_tnk")
 REGISTER_MAX = 30
 
 
 def job_goods_register(job, budget):
-    """新しい商品を商品マスタに登録する。items=[{syohin_code, syohin_name, jan_code, sire_code, genka_tnk, baika_tnk, org1}]。
+    """新しい商品を商品マスタに登録する。items=[{syohin_code, syohin_name, jan_code, sire_code, genka_tnk, baika_tnk, org1, syohin_kbn, kataban}]。
     すでにNEにある商品コードが1件でもあれば何も送らない（既存の商品を上書きしない）。送った後に読み直して返す。"""
     items = [{k: str(i.get(k) or "").strip() for k in REGISTER_FIELDS} for i in job.get("items") or []]
     if not items or len(items) > REGISTER_MAX:

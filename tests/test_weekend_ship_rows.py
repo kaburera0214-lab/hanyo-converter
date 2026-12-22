@@ -245,6 +245,7 @@ def test_new_item_register_uses_guarded_register_and_sends_goods_type():
     """新商品の登録（new-item-desk）は、既存の商品を上書きしない goods_register と同じ処理で、商品区分（受注発注）も送る。"""
     assert w.JOBS["new_item_register"] is w.job_goods_register
     assert w.REGISTER_FIELDS["syohin_kbn"] == "goods_type_id"
+    assert w.REGISTER_FIELDS["kataban"] == "goods_model_number"      # 型番も送って読み直す
     sent = []
 
     class B:
