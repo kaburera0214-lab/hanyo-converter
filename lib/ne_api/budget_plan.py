@@ -125,6 +125,7 @@ ONEOFF = {
     "土日祝出荷:goods_register": "商品マスタへの新しい商品の登録（依頼）",
     "土日祝出荷:goods_cost_set": "商品マスタの原価の書き込み（依頼）",
     "土日祝出荷:yahoo_item_peek": "Yahoo の商品を読む（NE API は使わない）",
+    "土日祝出荷:yahoo_variants": "Yahoo の選択肢・コード・価格・公開の書き換え（NE API は使わない）",
     "土日祝出荷:yahoo_new_item": "Yahoo への新規出品（NE API は使わない）",
     "土日祝出荷:yahoo_upload_results": "Yahoo の商品CSVの取り込み結果を読む（NE API は使わない）",
     # 2026-12-17 dショッピングの値上げ＋クーポン施策の効果を見る（受注の金額の内訳）。1回 1〜2回

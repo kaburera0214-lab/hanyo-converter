@@ -1019,6 +1019,68 @@ def job_yahoo_options(job, budget):
     return {"ok": bool(pub_ok), "count": len(job["rows"]), "publish_errors": [str(e)[:200] for e in errs[:3]]}
 
 
+# 選択肢の入れ替え（色を足す・在庫連携のコードを替える）で書き換えてよい列。説明文は YAHOO_TEXT_COLUMNS のほう
+YAHOO_VARIANT_COLUMNS = ("options", "sub-code", "price", "member-price", "display", "lead-time-instock", "item-image-urls")
+YAHOO_VARIANT_MAX = 10
+
+
+def yahoo_variants_csv(rows):
+    """rows=[{code, 列: 値}] → 項目指定（type=4）用の CSV bytes。全行が同じ列を持つこと・空の値は受けない（消さないため）。
+    価格を変えるときは会員価格も一緒に送る（会員価格が価格以上だと弾かれる）。"""
+    if not rows or len(rows) > YAHOO_VARIANT_MAX:
+        raise ValueError("rows は1〜{}件です".format(YAHOO_VARIANT_MAX))
+    columns = [k for k in rows[0] if k != "code"]
+    if not columns or any(c not in YAHOO_VARIANT_COLUMNS for c in columns):
+        raise ValueError("書き換えてよい列ではありません")
+    if any(set(r) != set(rows[0]) or not all(isinstance(v, str) and v.strip() for v in r.values()) for r in rows):
+        raise ValueError("列がそろっていないか、空の値があります")
+    if len({r["code"] for r in rows}) != len(rows):
+        raise ValueError("code が重複しています")
+    if ("price" in columns) != ("member-price" in columns) or any(
+            "price" in r and not 0 < int(r["member-price"]) < int(r["price"]) for r in rows):
+        raise ValueError("価格と会員価格は組で、会員価格 < 価格 にします")
+    buf = io.StringIO()
+    w = csv.writer(buf, lineterminator="\r\n")
+    w.writerow(["code"] + columns)
+    w.writerows([r["code"]] + [r[c] for c in columns] for r in rows)
+    return buf.getvalue().encode("cp932")
+
+
+def job_yahoo_variants(job, budget):
+    """Yahoo の既存の商品の選択肢・コード・価格・公開・画像の並びを項目指定で書き換え、反映を予約する（NE API は使わない）。
+    images=[{name: "<商品コード>_番号.jpg", url}] があれば画像も上げる（rows を省いて画像だけでもよい）。
+    受け付けは反映の完了ではない。確かめるのは yahoo_upload_results と読み直しで。"""
+    import re
+    import zipfile
+    import requests
+    from lib.yahoo_api import item_upload, items as yitems, new_item
+    rows, images = job.get("rows") or [], job.get("images") or []
+    body = yahoo_variants_csv(rows) if rows else b""
+    if not rows and not images or len(images) > 20:
+        raise ValueError("rows か images（20枚まで）が要ります")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for im in images:
+            if not re.fullmatch(r"[A-Za-z0-9-]+_\d{1,2}\.jpg", im["name"]):
+                raise ValueError("画像の名前は <商品コード>_番号.jpg です")
+            r = requests.get(im["url"], timeout=(10, 30))
+            r.raise_for_status()
+            if r.content[:3] != b"\xff\xd8\xff" or len(r.content) > 2 * 1024 * 1024:
+                raise ValueError("画像は2MBまでのJPEGです")
+            z.writestr(im["name"], r.content)
+    if job.get("dry_run"):
+        return {"ok": True, "dry_run": True, "count": len(rows), "images": len(images), "bytes": len(body)}
+    if images:
+        new_item.upload_images(buf.getvalue())
+    if rows:
+        ok, errors = item_upload.upload_field_specified(body, "variants.csv")
+        if not ok:
+            return {"ok": False, "error": "upload", "detail": [str(e)[:200] for e in errors[:5]]}
+    time.sleep(60 if images else 30)
+    pub_ok, _busy, errs = yitems.reserve_publish_retry()
+    return {"ok": bool(pub_ok), "count": len(rows), "images": len(images), "publish_errors": [str(e)[:200] for e in errs[:3]]}
+
+
 def job_yahoo_item_text(job, budget):
     """Yahoo の商品の説明文を省略なしで読む（読むだけ）。1件でも読めなければ ok=False（空と区別する）。"""
     from lib.yahoo_api import new_item
@@ -1921,7 +1983,7 @@ def job_add_row(job, budget):
 
 JOBS = {"stock_adjust": job_stock_adjust, "goods_items": job_goods_items, "supplier_master": job_supplier_master, "goods_item_set": job_goods_item_set, "goods_merchandise_set": job_goods_merchandise_set, "goods_register": job_goods_register, "new_item_register": job_goods_register, "goods_type_set": job_goods_type_set, "goods_cost_set": job_goods_cost_set, "goods_name_set": job_goods_name_set, "kehin_fukkatsu": job_goods_merchandise_set, "open_rows": job_open_rows, "row_qty": job_row_qty, "add_row": job_add_row, "order_prep": job_order_prep, "order_upload": job_order_upload,
         "ping": job_ping, "snapshot": job_snapshot, "apply": job_apply, "ship": job_ship,
-        "holds": job_holds, "receipted": job_receipted, "inspect": job_inspect, "fields": job_fields, "csvsrc": job_csvsrc, "history": job_history, "shipped_list": job_shipped_list, "confirm_peek": job_confirm_peek, "wait_reasons": job_wait_reasons, "confirm_stats": job_confirm_stats, "deposit_stats": job_deposit_stats, "yahoo_orders": job_yahoo_orders, "yahoo_item_peek": job_yahoo_item_peek, "yahoo_stock": job_yahoo_stock, "yahoo_new_item": job_yahoo_new_item, "yahoo_upload_results": job_yahoo_upload_results, "yahoo_options": job_yahoo_options, "yahoo_item_text": job_yahoo_item_text, "dokon_peek": job_dokon_peek, "bundle": job_bundle, "unpaid_mall": job_unpaid_mall, "order_amounts": job_order_amounts, "order_notes": job_order_notes, "banchi": job_banchi, "confirm_master": job_confirm_master, "exit": job_exit}
+        "holds": job_holds, "receipted": job_receipted, "inspect": job_inspect, "fields": job_fields, "csvsrc": job_csvsrc, "history": job_history, "shipped_list": job_shipped_list, "confirm_peek": job_confirm_peek, "wait_reasons": job_wait_reasons, "confirm_stats": job_confirm_stats, "deposit_stats": job_deposit_stats, "yahoo_orders": job_yahoo_orders, "yahoo_item_peek": job_yahoo_item_peek, "yahoo_stock": job_yahoo_stock, "yahoo_new_item": job_yahoo_new_item, "yahoo_upload_results": job_yahoo_upload_results, "yahoo_options": job_yahoo_options, "yahoo_variants": job_yahoo_variants, "yahoo_item_text": job_yahoo_item_text, "dokon_peek": job_dokon_peek, "bundle": job_bundle, "unpaid_mall": job_unpaid_mall, "order_amounts": job_order_amounts, "order_notes": job_order_notes, "banchi": job_banchi, "confirm_master": job_confirm_master, "exit": job_exit}
 
 
 def run_job(job):

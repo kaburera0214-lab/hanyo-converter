@@ -114,6 +114,12 @@ ROUTES = [
           checked="2026-12-21", scope=LISTING,
           source="https://developer.yahoo.co.jp/webapi/shopping/uploadItemFile.html"),
 
+    Route("Yahoo", "variants", "選択肢とコードの入れ替え",
+          API, "uploadItemFile（項目指定）で選択肢・個別商品コード・価格・公開・画像の並びだけを書き換え、reservePublishで反映予約します。",
+          api_symbol="lib.yahoo_api.item_upload:upload_field_specified",
+          checked="2026-12-22", scope=LISTING,
+          source="https://developer.yahoo.co.jp/webapi/shopping/uploadItemFile.html"),
+
     Route("Yahoo", "new_item", "新しい商品の出品",
           API, "uploadItemFile（追加）で登録し、reservePublishで反映予約します（コードが Yahoo に無いと確かめてから送り、"
                "getItemで読み直して確認します）。",
