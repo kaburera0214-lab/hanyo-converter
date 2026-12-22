@@ -1020,7 +1020,7 @@ def job_yahoo_options(job, budget):
 
 
 # 選択肢の入れ替え（色を足す・在庫連携のコードを替える）で書き換えてよい列。説明文は YAHOO_TEXT_COLUMNS のほう
-YAHOO_VARIANT_COLUMNS = ("options", "sub-code", "price", "member-price", "display", "lead-time-instock", "item-image-urls")
+YAHOO_VARIANT_COLUMNS = ("options", "sub-code", "price", "member-price", "display", "lead-time-instock", "item-image-urls", "product-category")
 YAHOO_VARIANT_MAX = 10
 
 
@@ -1036,6 +1036,9 @@ def yahoo_variants_csv(rows):
         raise ValueError("列がそろっていないか、空の値があります")
     if len({r["code"] for r in rows}) != len(rows):
         raise ValueError("code が重複しています")
+    # 公式の項目表（2026-12-22 確認）：個別商品コード・オプション・プロダクトカテゴリはセットで指定する
+    if "sub-code" in columns and not {"options", "product-category"} <= set(columns):
+        raise ValueError("sub-code は options・product-category と組で送ります")
     if ("price" in columns) != ("member-price" in columns) or any(
             "price" in r and not 0 < int(r["member-price"]) < int(r["price"]) for r in rows):
         raise ValueError("価格と会員価格は組で、会員価格 < 価格 にします")
