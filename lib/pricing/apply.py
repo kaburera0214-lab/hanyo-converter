@@ -161,8 +161,30 @@ def execute(tasks, on_step=None):
     return results, failed
 
 
+def _split_duplicates(rows):
+    """同じ商品コードの行を1つにする。返り値: (送る行, 値が食い違う行)。
+
+    NEは同じコードが2行あるとファイル全体を断る。入力に重なりがあると、残り全部が
+    何度再実行しても通らなかった（2026-12-17 の296件）。値まで同じなら1行に、
+    値が違うものはどちらが正しいか決められないので、そのコードだけ失敗にして残りは送る。
+    """
+    groups = {}
+    for r in rows:
+        groups.setdefault(str(r["syohin_code"]).strip().lower(), []).append(r)
+    send, clash = [], []
+    for g in groups.values():
+        (send.append(g[0]) if all(x == g[0] for x in g) else clash.extend(g))
+    return send, clash
+
+
 def _ne_batch(rows, results, failed, on_step):
     """NE商品マスタの一括更新（upload → キュー完了待ち）。バッチ全体で成否を記録する。"""
+    rows, clash = _split_duplicates(rows)
+    if clash:
+        text = "、".join(f"{r['syohin_code']}（売価{r.get('baika_tnk')}・原価{r.get('genka_tnk')}）" for r in clash)
+        results.append({"ステップ": STEP_NE, "対象": text, "状態": "失敗",
+                        "メッセージ": "同じ商品コードに違う値が入っています。正しいほうだけで反映し直してください"})
+        failed["ne_price"] = failed.get("ne_price", []) + clash
     if not rows:
         return
     target = f"{len(rows)}件（{'、'.join(r['syohin_code'] for r in rows[:5])}"

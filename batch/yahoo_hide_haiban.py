@@ -10,7 +10,7 @@
   - Yahoo で公開中（display=1）の商品だけ
   - NE の区分は個別商品コード（無ければ商品コード、セットなら構成品）で見る。1つでも ﾒｰｶｰ取扱中止 なら廃盤
   - NE のフリー在庫が1つでもあれば売り切るまで公開のまま
-  - ポポンデッタ（仕入先 p003）の廃盤は何もしない（ﾒｰｶｰ取扱中止は欠品扱い）。納期・発送日は他の商品と同じ扱い（2026-12-15 ユーザー指摘）
+  - NO_TOUCH の仕入先は何もしない（決まりを詰めている途中）
   - NE で区分を決められない商品は触らない
 入力は Drive の最新 yahoo_leadtime_*.csv（yahoo-leadtime-dump）・master_auto_*.csv・setgoods_auto_*.csv。
 
@@ -36,7 +36,9 @@ from lib.yahoo_api import item_upload             # noqa: E402
 from lib.yahoo_api import items as yitems          # noqa: E402
 
 TAG = "[yahoo_hide_haiban]"
-NO_TOUCH = {"p003"}
+# 決まりを詰めている途中の仕入先。廃盤の非公開も発送日も触らない（2026-12-21）。
+# p003 の廃盤だけ外す例外は 2026-12-17 に廃止（廃番の連絡があった商品だけがﾒｰｶｰ取扱中止になった）
+NO_TOUCH = {"m005"}
 CHUNK = 5000          # 1回で送る（続けて送ると「アップロード中のため更新できません」で弾かれる）
 BUSY_WAIT, BUSY_TRIES = 60, 15
 # 推定を人の目で直したもの（2026-12-14 推定一覧 yahoo_hide_category_plan_20261214_001 を見て）
@@ -105,8 +107,7 @@ def ne_class(rows):
 
 def leadtime_plan(yrows, ne, sets):
     """NE区分と食い違う公開中商品の発送日（2026-12-14 楽天と同じ決まり：受発注→取寄せ・在庫品と廃盤在庫あり→在庫の発送日・空欄→入れる）。
-    受発注は 17（12〜14日）、fuji で始まる仕入先は直送なので 8（5〜7日）。欠品とポポンデッタ（p003）の廃盤は触らない。
-    ポポンデッタを外すのは廃盤の扱いだけ。在庫品・受発注の発送日は他の商品と同じに直す（2026-12-15 ユーザー指摘）"""
+    受発注は 17（12〜14日）、fuji で始まる仕入先は直送なので 8（5〜7日）。欠品と NO_TOUCH の仕入先は触らない"""
     out = []
     for r in yrows:
         if r.get("display") != "1":
@@ -119,7 +120,7 @@ def leadtime_plan(yrows, ne, sets):
         if cls in (None, "欠品"):
             continue
         sup = (rows[0].get("仕入先コード") or "").lower()
-        if sup in NO_TOUCH and cls == "廃盤":
+        if sup in NO_TOUCH:
             continue
         cur = r.get("lead-time-instock", "")
         if cls in ("在庫", "廃盤"):

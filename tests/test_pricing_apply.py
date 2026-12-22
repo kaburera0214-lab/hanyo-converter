@@ -288,3 +288,12 @@ def test_current_prices_falls_back_to_item_price(monkeypatch):
     monkeypatch.setattr(rakuten_price, "_get_variants_and_price",
                         lambda mn: ({"a-01": {}}, None))
     assert rakuten_price.current_prices("a") == {}      # 取れないものは黙って0にしない
+
+
+def test_same_code_twice_does_not_block_the_rest():
+    """同じコードが2行あるとNEはファイル全体を断る。同じ値は1行に、違う値はそのコードだけ外す"""
+    from lib.pricing import apply
+    r = lambda c, b: {"syohin_code": c, "baika_tnk": b, "genka_tnk": 1}
+    send, clash = apply._split_duplicates([r("a1", 10), r("A1 ".strip(), 10) | {"syohin_code": "a1"}, r("b1", 5), r("B1", 6), r("c1", 7)])
+    assert [x["syohin_code"] for x in send] == ["a1", "c1"]
+    assert [x["syohin_code"] for x in clash] == ["b1", "B1"]
