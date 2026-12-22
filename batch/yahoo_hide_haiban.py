@@ -8,7 +8,7 @@
 
 決まり（AIworkspace/rakuten-nouki-guard/src/rules.py と同じ）:
   - Yahoo で公開中（display=1）の商品だけ
-  - NE の区分は個別商品コード（無ければ商品コード、セットなら構成品）で見る。1つでも ﾒｰｶｰ取扱中止 なら廃盤
+  - NE の区分は個別商品コード（無ければ商品コード、セットなら構成品）で見る。**全選択肢が廃盤のページだけ**非公開にする（2026-12-22 決定。Yahoo は選択肢ごとの非公開ができない）
   - NE のフリー在庫が1つでもあれば売り切るまで公開のまま
   - NO_TOUCH の仕入先は何もしない（決まりを詰めている途中）
   - NE で区分を決められない商品は触らない
@@ -74,12 +74,9 @@ def targets(yrows, ne, sets):
         if not rows or any(x is None for x in rows):
             unknown += 1
             continue
-        if not any(x.get("取扱区分") == "ﾒｰｶｰ取扱中止" for x in rows):
+        if page_class(codes, ne, sets) != "廃盤":     # 欠品・在庫・受発注の選択肢が1つでも残れば公開のまま
             continue
         if rows[0].get("仕入先コード") in NO_TOUCH:
-            continue
-        # 注文を受けられる選択肢（受発注）が1つでもあれば隠さない。show_plan と同じ基準にしないと、戻した商品をまた隠す（2026-12-22）
-        if has_order_choice(codes, ne, sets):
             continue
         if any(int(float(x.get("フリー在庫数") or 0)) > 0 for x in rows):
             continue
@@ -108,9 +105,13 @@ def ne_class(rows):
     return None
 
 
-def has_order_choice(codes, ne, sets):
-    """選択肢（SKU）のうち、注文を受けてから取り寄せるもの（受発注）が1つでもあるか"""
-    return any(ne_class([ne[c]] if c in ne else [ne.get(x) for x in sets.get(c, [None])]) == "受発注" for c in codes)
+def page_class(codes, ne, sets):
+    """ページ全体の区分。廃盤は全選択肢が廃盤のときだけ。受発注が1つでもあれば受発注（発送日を取り寄せの日数にする）。
+    rakuten-nouki-guard の rules.page_class と同じ決まり（2026-12-22）"""
+    classes = [ne_class([ne[c]] if c in ne else [ne.get(x) for x in sets.get(c, [None])]) for c in codes]
+    if not classes or None in classes:
+        return None
+    return next((c for c in ("受発注", "在庫", "欠品") if c in classes), "廃盤")
 
 
 def leadtime_plan(yrows, ne, sets):
@@ -124,10 +125,8 @@ def leadtime_plan(yrows, ne, sets):
         rows = []
         for c in codes:
             rows += [ne[c]] if c in ne else [ne.get(x) for x in sets.get(c, [None])]
-        cls = ne_class(rows)
         # Yahooの発送日は商品に1つ。廃盤の色と混ざっていても、取り寄せる色があれば取り寄せの日数にする（翌日発送と出さない。2026-12-22）
-        if cls is not None and has_order_choice(codes, ne, sets):
-            cls = "受発注"
+        cls = page_class(codes, ne, sets)
         if cls in (None, "欠品"):
             continue
         sup = (rows[0].get("仕入先コード") or "").lower()
@@ -143,26 +142,20 @@ def leadtime_plan(yrows, ne, sets):
 
 
 def show_plan(yrows, hidden, ne, sets):
-    """自分たちが非公開にした商品（送った一覧 yahoo_hide_haiban_* にあるもの）のうち、NEで売れる区分に戻ったもの（2026-12-22）。
+    """自分たちが非公開にした商品（送った一覧 yahoo_hide_haiban_* にあるもの）のうち、全選択肢が廃盤ではないもの（受発注・在庫・欠品が1つでもある。2026-12-22）。
     前から非公開だった商品は理由が分からないので触らない。戻り値 [(商品, 発送日)]。発送日は公開中の商品と同じ決まりでそろえる"""
     back = []
     for r in yrows:
         if r.get("display") != "0" or r["code"].lower() not in hidden:
             continue
         codes = sub_codes(r.get("sub-code", "")) or [r["code"].lower()]
-        classes, free = [], 0
-        for c in codes:
-            rows = [ne[c]] if c in ne else [ne.get(x) for x in sets.get(c, [None])]
-            cls = ne_class(rows)
-            classes.append(cls)
-            if cls == "在庫":
-                free = max(free, min(int(float(x.get("フリー在庫数") or 0)) for x in rows))
-        if None in classes or not ("受発注" in classes or free > 0):
+        if page_class(codes, ne, sets) in (None, "廃盤"):
             continue
         back.append({**r, "display": "1"})
     lead = {c: new for c, _, _, new in leadtime_plan(back, ne, sets)}
     touchable = [r for r in back if (ne.get((sub_codes(r.get("sub-code", "")) or [r["code"].lower()])[0]) or {}).get("仕入先コード") not in NO_TOUCH]
-    return [(r["code"], lead.get(r["code"], r.get("lead-time-instock", ""))) for r in touchable]
+    # 欠品だけで発送日が空欄のものは取り寄せの日数（在庫が無いのに翌日発送と出さない）
+    return [(r["code"], lead.get(r["code"], r.get("lead-time-instock", "")) or LT_ORDER) for r in touchable]
 
 
 def show_recovered(live):

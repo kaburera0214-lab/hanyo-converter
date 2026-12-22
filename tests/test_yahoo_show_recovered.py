@@ -30,7 +30,8 @@ def test_自分たちが隠して売れる区分に戻ったものだけ戻す()
     rows[6]["lead-time-instock"] = "8"
     rows.append({"code": "x", "sub-code": "", "display": "0", "lead-time-instock": ""})      # NEに無い
     hidden = set("acdefgx")      # b は前から非公開
-    assert y.show_plan(rows, hidden, ne, {}) == [("a", y.LT_ORDER), ("e", y.LT_STOCK), ("g", "8")]
+    # d（在庫販売で在庫0）も廃盤ではないので公開に戻す＝売り切れ表示（2026-12-22）
+    assert y.show_plan(rows, hidden, ne, {}) == [("a", y.LT_ORDER), ("d", y.LT_STOCK), ("e", y.LT_STOCK), ("g", "8")]
 
 
 def test_公開中のものは送らない():
@@ -58,3 +59,12 @@ def test_全部の色が廃盤で在庫0なら隠す():
     ne = {"p-1": _ne("通常", "ﾒｰｶｰ取扱中止"), "p-2": _ne("通常", "ﾒｰｶｰ取扱中止")}
     rows = [{"code": "p", "sub-code": "色:赤=p-1&色:青=p-2", "display": "1", "lead-time-instock": "4"}]
     assert y.targets(rows, ne, {}) == (["p"], 0)
+
+
+def test_欠品の色が残るページは隠さず_隠していたら戻す():
+    ne = {"p-1": _ne("通常", "ﾒｰｶｰ取扱中止"), "p-2": _ne("通常", "取扱中止")}
+    row = {"code": "p", "sub-code": "色:赤=p-1&色:青=p-2", "lead-time-instock": ""}
+    assert y.targets([{**row, "display": "1"}], ne, {}) == ([], 0)
+    assert y.show_plan([{**row, "display": "0"}], {"p"}, ne, {}) == [("p", y.LT_ORDER)]
+    ne["p-2"] = _ne("通常", "ﾒｰｶｰ取扱中止")
+    assert y.show_plan([{**row, "display": "0"}], {"p"}, ne, {}) == []
