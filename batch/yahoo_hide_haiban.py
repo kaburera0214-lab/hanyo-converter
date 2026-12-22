@@ -131,6 +131,68 @@ def leadtime_plan(yrows, ne, sets):
     return out
 
 
+def show_plan(yrows, hidden, ne, sets):
+    """自分たちが非公開にした商品（送った一覧 yahoo_hide_haiban_* にあるもの）のうち、NEで売れる区分に戻ったもの（2026-12-22）。
+    前から非公開だった商品は理由が分からないので触らない。戻り値 [(商品, 発送日)]。発送日は公開中の商品と同じ決まりでそろえる"""
+    back = []
+    for r in yrows:
+        if r.get("display") != "0" or r["code"].lower() not in hidden:
+            continue
+        codes = sub_codes(r.get("sub-code", "")) or [r["code"].lower()]
+        classes, free = [], 0
+        for c in codes:
+            rows = [ne[c]] if c in ne else [ne.get(x) for x in sets.get(c, [None])]
+            cls = ne_class(rows)
+            classes.append(cls)
+            if cls == "在庫":
+                free = max(free, min(int(float(x.get("フリー在庫数") or 0)) for x in rows))
+        if None in classes or not ("受発注" in classes or free > 0):
+            continue
+        back.append({**r, "display": "1"})
+    lead = {c: new for c, _, _, new in leadtime_plan(back, ne, sets)}
+    touchable = [r for r in back if (ne.get((sub_codes(r.get("sub-code", "")) or [r["code"].lower()])[0]) or {}).get("仕入先コード") not in NO_TOUCH]
+    return [(r["code"], lead.get(r["code"], r.get("lead-time-instock", ""))) for r in touchable]
+
+
+def show_recovered(live):
+    yrows, yname = _latest("yahoo_leadtime_")
+    mrows, _ = _latest("master_auto_")
+    srows, _ = _latest("setgoods_auto_")
+    ne = {r["商品コード"].lower(): r for r in mrows}
+    sets = {}
+    for r in srows:
+        sets.setdefault(r["セット商品コード"].lower(), []).append(r["構成商品コード"].lower())
+    hidden = set()
+    for f in drive_master.list_files(master_store.folder_id(), "yahoo_hide_haiban_"):
+        if f["name"].startswith("yahoo_hide_haiban_"):
+            text = drive_master.download_bytes(f["id"]).decode("utf-8-sig")
+            hidden |= {r["code"].lower() for r in csv.DictReader(io.StringIO(text)) if r.get("display") == "0"}
+    if not hidden:
+        raise SystemExit("自分たちが非公開にした一覧が読めません")
+    plan = show_plan(yrows, hidden, ne, sets)
+    print(f"{TAG} 入力 {yname}・非公開にした一覧 {len(hidden)}商品 → 公開に戻す {len(plan)}商品", flush=True)
+    if any(not lt for _, lt in plan):
+        raise SystemExit("発送日を決められない商品があるので止めます")
+    if not live or not plan:
+        print(f"{TAG} ドライラン。何も送っていません", flush=True)
+        return
+    body = "code,display,lead-time-instock\r\n" + "".join(f"{c},1,{lt}\r\n" for c, lt in plan)
+    name = drive_master.upload_versioned(body.encode("utf-8"), "yahoo_show_recovered", master_store.folder_id())
+    print(f"{TAG} 送る一覧を {name} に保存", flush=True)
+    for t in range(BUSY_TRIES):
+        try:
+            ok, errors = item_upload.upload_field_specified(body.encode("cp932"), "show_recovered.csv")
+            break
+        except Exception as e:  # noqa: BLE001
+            if "アップロード中" not in str(e) or t == BUSY_TRIES - 1:
+                raise
+            time.sleep(BUSY_WAIT)
+    pub_ok, _, _ = yitems.reserve_publish_retry()
+    print(f"{TAG} アップロード {'受付' if ok else '要確認 ' + '／'.join(str(e)[:120] for e in errors[:3])}・反映の予約 {'受付' if pub_ok else '要確認'}", flush=True)
+    if not ok or not pub_ok:
+        raise SystemExit("送れませんでした")
+
+
 def fix_leadtime(live):
     yrows, yname = _latest("yahoo_leadtime_")
     mrows, _ = _latest("master_auto_")
@@ -215,6 +277,7 @@ def main():
     ap.add_argument("--fix-category", action="store_true",
                     help="直近のアップロードでカテゴリ未設定（U-001-0291）で弾かれた商品のカテゴリを推定する。--live と一緒なら送る")
     ap.add_argument("--fix-leadtime", action="store_true", help="NE区分と食い違う発送日を直す。--live と一緒なら送る")
+    ap.add_argument("--show-recovered", action="store_true", help="自分たちが非公開にした商品のうち、NEで売れる区分に戻ったものを公開に戻す。--live と一緒なら送る")
     ap.add_argument("--probe", help="商品コード（カンマ区切り）の前後8件のカテゴリを読む")
     ap.add_argument("--check", action="store_true", help="直近のアップロードの行ごとのエラーを件数で出す（商品コードは出さない）")
     a = ap.parse_args()
@@ -232,6 +295,8 @@ def main():
         return
     if a.fix_category:
         return fix_category(a.live)
+    if a.show_recovered:
+        return show_recovered(a.live)
     if a.fix_leadtime:
         return fix_leadtime(a.live)
     if a.check:
