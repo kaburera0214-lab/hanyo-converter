@@ -50,3 +50,10 @@ def test_item_text_error_is_not_empty(monkeypatch):
                         else {"ItemCode": c, "Caption": "あ" * 5000})
     r = w.job_yahoo_item_text({"codes": ["a", "b"]}, None)
     assert not r["ok"] and list(r["errors"]) == ["b"] and len(r["texts"]["a"]["caption"]) == 5000
+
+
+def test_name_is_never_empty_or_too_long():
+    assert w.yahoo_columns_csv([{"code": "a", "name": "3歳～"}], ["name"]).decode("cp932") == "code,name\r\na,3歳～\r\n"
+    for bad in ("", " ", "あ" * 76):
+        with pytest.raises(ValueError):
+            w.yahoo_columns_csv([{"code": "a", "name": bad}], ["name"])

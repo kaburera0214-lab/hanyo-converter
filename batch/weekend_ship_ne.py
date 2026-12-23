@@ -1016,7 +1016,7 @@ YAHOO_OPTIONS_MAX = 300
 
 
 # 項目指定で書き換えてよい列（CSVの列名 → getItem のタグ名）。価格・公開・在庫などは入れない
-YAHOO_TEXT_COLUMNS = {"options": None, "caption": "Caption", "sp-additional": "SpAdditional",
+YAHOO_TEXT_COLUMNS = {"options": None, "name": "Name", "caption": "Caption", "sp-additional": "SpAdditional",
                       "explanation": "Explanation", "additional1": "Additional1"}
 
 
@@ -1032,6 +1032,8 @@ def yahoo_columns_csv(rows, columns):
         raise ValueError("code が空か重複しています")
     if any(not isinstance(r.get(c), str) for r in rows for c in columns):
         raise ValueError("値がありません（消すときは空文字を明示する）")
+    if "name" in columns and any(not r["name"].strip() or len(r["name"].encode("cp932")) > 150 for r in rows):
+        raise ValueError("商品名は空にできず、全角75文字までです")
     buf = io.StringIO()
     w = csv.writer(buf, lineterminator="\r\n")
     w.writerow(["code"] + list(columns))
