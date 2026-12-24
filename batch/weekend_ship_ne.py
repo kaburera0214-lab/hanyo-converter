@@ -1698,13 +1698,13 @@ def job_goods_register(job, budget):
 GOODS_TYPE_IDS = ("0", "20")
 
 
-def _master_field_set(job, budget, api_field, csv_col, check):
-    """商品マスタの1項目を書き換える共通の作り。items=[{"code","value","expect"}]（30件まで）。
+def _master_field_set(job, budget, api_field, csv_col, check, max_items=30):
+    """商品マスタの1項目を書き換える共通の作り。items=[{"code","value","expect"}]（1回 max_items 件まで・既定30）。
     expect と違う商品が1件でもあれば何も送らない。送った後に読み直して返す。"""
     items = [{"code": str(i["code"]).strip(), "value": str(i["value"]).strip(),
               "expect": str(i.get("expect") or "").strip()} for i in job.get("items") or []]
-    if not items or len(items) > 30:
-        raise ValueError("items は1〜30件です")
+    if not items or len(items) > max_items:
+        raise ValueError(f"items は1〜{max_items}件です")
     for i in items:
         check(i["value"])
         check(i["expect"])
@@ -1778,8 +1778,9 @@ def _check_name(v):
 
 
 def job_goods_name_set(job, budget):
-    """商品名（goods_name）を書き換える。書く列は商品一括登録の syohin_name。頭の印（【P】など）を付け外しするときに使う（2026-12-22 追加）"""
-    return _master_field_set(job, budget, "goods_name", "syohin_name", _check_name)
+    """商品名（goods_name）を書き換える。書く列は商品一括登録の syohin_name。頭の印（【P】など）の付け外し・文字化けの直しに使う（2026-12-22 追加）。
+    値段や区分と違い売り方が変わらないので、1回300件まで（30件ずつだとAPIの回数が10倍になる。2026-12-24）"""
+    return _master_field_set(job, budget, "goods_name", "syohin_name", _check_name, max_items=300)
 
 
 # 取扱区分（goods_merchandise_id）。0=取扱中 / 1=取扱中止 / 2=ﾒｰｶｰ取扱中止（master_sync の実データで確認）
