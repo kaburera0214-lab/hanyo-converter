@@ -106,6 +106,8 @@ def fetch_images(code, urls, wait=2.0):
 
 
 def upload_images(zip_bytes):
+    from . import rakuten_badge
+    rakuten_badge.refuse(zip_bytes)
     seller = client.seller_id()
     _rate_limit()
     res = requests.post(f"{_base()}/uploadItemImagePack",
