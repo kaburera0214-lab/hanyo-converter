@@ -290,3 +290,30 @@ def test_goods_name_set_adds_mark_and_stops_when_name_moved(monkeypatch):
     assert "syohin_name" in sent[0] and "【P】商品A" in sent[0]
     again = w.job_goods_name_set({"items": [item]}, B())
     assert again["error"] == "moved" and len(sent) == 1
+
+
+def test_goods_order_rule_set_writes_one_field_and_guards(monkeypatch):
+    """在庫定数・発注点の書き込み。決めた2項目だけ・今の値が違えば送らない（2026-12-24）"""
+    monkeypatch.setattr(w.time, "sleep", lambda s: None)
+    assert w.REGISTER_FIELDS["zaiko_teisu"] == "goods_stock_constant" and w.REGISTER_FIELDS["hachu_ten"] == "goods_order_point"
+    state, sent = {"t1": "0"}, []
+
+    class B:
+        def call(self, ep, params=None):
+            if ep.endswith("upload"):
+                sent.append(params["data"])
+                state["t1"] = "1"
+                return {"que_id": "9"}
+            if "que" in ep:
+                return {"data": [{"que_status_id": "2"}]}
+            return {"data": [{"goods_id": "t1", "goods_stock_constant": state["t1"]}]}
+    job = {"field": "zaiko_teisu", "items": [{"code": "t1", "expect": "0", "value": "1"}]}
+    assert w.job_goods_order_rule_set(job, B())["ok"]
+    assert sent[0].splitlines()[0] == "syohin_code,zaiko_teisu"
+    assert w.job_goods_order_rule_set(job, B())["error"] == "moved" and len(sent) == 1
+    for bad in ({**job, "field": "baika_tnk"}, {**job, "items": [{"code": "t1", "expect": "0", "value": "-1"}]}, {**job, "items": [{"code": "t1", "expect": "0"}]}):
+        try:
+            w.job_goods_order_rule_set(bad, B())
+        except ValueError:
+            continue
+        raise AssertionError(bad)

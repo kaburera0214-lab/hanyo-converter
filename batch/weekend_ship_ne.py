@@ -1634,14 +1634,16 @@ REGISTER_FIELDS = {"syohin_code": "goods_id", "syohin_name": "goods_name", "jan_
                    # 商品区分（0=通常 / 20=受注発注）。新商品の登録（AIworkspace/new-item-desk）は受注発注で作る（2026-12-22）
                    "syohin_kbn": "goods_type_id",
                    # 型番（仕入先の品番）。発注のときに仕入先へ伝える番号（2026-12-22）
-                   "kataban": "goods_model_number"}
+                   "kataban": "goods_model_number",
+                   # 在庫定数・発注点。先に仕入れて売る新商品は 1・0 から始める（2026-12-24）
+                   "zaiko_teisu": "goods_stock_constant", "hachu_ten": "goods_order_point"}
 # NEが登録時に必須とする列（2026-12-17 実際に送って「売価は必須です」で弾かれた）
 REGISTER_REQUIRED = ("syohin_code", "syohin_name", "baika_tnk")
 REGISTER_MAX = 30
 
 
 def job_goods_register(job, budget):
-    """新しい商品を商品マスタに登録する。items=[{syohin_code, syohin_name, jan_code, sire_code, genka_tnk, baika_tnk, org1, syohin_kbn, kataban}]。
+    """新しい商品を商品マスタに登録する。items=[{syohin_code, syohin_name, jan_code, sire_code, genka_tnk, baika_tnk, org1, syohin_kbn, kataban, zaiko_teisu, hachu_ten}]。
     すでにNEにある商品コードが1件でもあれば何も送らない（既存の商品を上書きしない）。送った後に読み直して返す。"""
     items = [{k: str(i.get(k) or "").strip() for k in REGISTER_FIELDS} for i in job.get("items") or []]
     if not items or len(items) > REGISTER_MAX:
@@ -1770,6 +1772,25 @@ def job_goods_cost_set(job, budget):
 def job_goods_price_set(job, budget):
     """売価（goods_selling_price・税抜）を書き換える。書く列は商品一括登録の baika_tnk。まだ売っていない新商品の値段を直すときに使う（2026-12-23 追加）"""
     return _master_field_set(job, budget, "goods_selling_price", "baika_tnk", _check_cost)
+
+
+# 発注の目安の2項目（商品一括登録の列名 → 読み直すときの search の名前）
+ORDER_RULE_FIELDS = {"zaiko_teisu": "goods_stock_constant", "hachu_ten": "goods_order_point"}
+
+
+def _check_order_rule(v):
+    if v and not (v.isascii() and v.isdigit() and int(v) <= 999):
+        raise ValueError("在庫定数・発注点は 0〜999 の整数です")
+
+
+def job_goods_order_rule_set(job, budget):
+    """在庫定数か発注点を書き換える（1回に1項目）。field="zaiko_teisu" か "hachu_ten"、items=[{"code","value","expect"}]（2026-12-24 追加）"""
+    col = job.get("field")
+    if col not in ORDER_RULE_FIELDS:
+        raise ValueError("field は {} のどちらかです".format("・".join(ORDER_RULE_FIELDS)))
+    if any(str(i.get("value") or "").strip() == "" for i in job.get("items") or []):
+        raise ValueError("value は空にできません（0にするときは文字の \"0\"）")
+    return _master_field_set(job, budget, ORDER_RULE_FIELDS[col], col, _check_order_rule)
 
 
 def _check_name(v):
@@ -2038,7 +2059,7 @@ def job_add_row(job, budget):
     return {"ok": all(r["ok"] for r in results), "results": results, "rows_after": after}
 
 
-JOBS = {"stock_adjust": job_stock_adjust, "goods_items": job_goods_items, "supplier_master": job_supplier_master, "goods_item_set": job_goods_item_set, "goods_merchandise_set": job_goods_merchandise_set, "goods_register": job_goods_register, "new_item_register": job_goods_register, "goods_type_set": job_goods_type_set, "goods_cost_set": job_goods_cost_set, "goods_price_set": job_goods_price_set, "goods_name_set": job_goods_name_set, "kehin_fukkatsu": job_goods_merchandise_set, "open_rows": job_open_rows, "row_qty": job_row_qty, "add_row": job_add_row, "order_prep": job_order_prep, "order_upload": job_order_upload,
+JOBS = {"stock_adjust": job_stock_adjust, "goods_items": job_goods_items, "supplier_master": job_supplier_master, "goods_item_set": job_goods_item_set, "goods_merchandise_set": job_goods_merchandise_set, "goods_register": job_goods_register, "new_item_register": job_goods_register, "goods_type_set": job_goods_type_set, "goods_cost_set": job_goods_cost_set, "goods_price_set": job_goods_price_set, "goods_order_rule_set": job_goods_order_rule_set, "goods_name_set": job_goods_name_set, "kehin_fukkatsu": job_goods_merchandise_set, "open_rows": job_open_rows, "row_qty": job_row_qty, "add_row": job_add_row, "order_prep": job_order_prep, "order_upload": job_order_upload,
         "ping": job_ping, "snapshot": job_snapshot, "apply": job_apply, "ship": job_ship,
         "holds": job_holds, "receipted": job_receipted, "inspect": job_inspect, "fields": job_fields, "csvsrc": job_csvsrc, "history": job_history, "shipped_list": job_shipped_list, "confirm_peek": job_confirm_peek, "wait_reasons": job_wait_reasons, "confirm_stats": job_confirm_stats, "deposit_stats": job_deposit_stats, "yahoo_orders": job_yahoo_orders, "yahoo_item_peek": job_yahoo_item_peek, "yahoo_stock": job_yahoo_stock, "yahoo_item_csv": job_yahoo_item_csv, "yahoo_new_item": job_yahoo_new_item, "yahoo_upload_results": job_yahoo_upload_results, "yahoo_options": job_yahoo_options, "yahoo_variants": job_yahoo_variants, "yahoo_item_text": job_yahoo_item_text, "dokon_peek": job_dokon_peek, "bundle": job_bundle, "unpaid_mall": job_unpaid_mall, "order_amounts": job_order_amounts, "order_notes": job_order_notes, "banchi": job_banchi, "confirm_master": job_confirm_master, "exit": job_exit}
 
