@@ -72,6 +72,8 @@ def upload_pack(files, directory=None):
             z.writestr(name, data)
     if buf.tell() > MAX_ZIP:
         raise ValueError("ZIPが25MBを超えています")
+    from . import rakuten_badge
+    rakuten_badge.refuse(buf.getvalue())
     _rate_limit()
     data = {"directory": directory} if directory else None
     res = requests.post(f"{_base()}/uploadLibImagePack",

@@ -32,3 +32,11 @@ def test_marked_image_is_refused_before_sending(monkeypatch):
 
 def test_plain_image_passes():
     rb.refuse(_zip(False))
+
+
+def test_lib_image_is_refused_too(monkeypatch):
+    from lib.yahoo_api import lib_image
+    monkeypatch.setattr(lib_image.requests, "post", lambda *a, **k: pytest.fail("送ってはいけない"))
+    raw = zipfile.ZipFile(io.BytesIO(_zip(True))).read("a.jpg")
+    with pytest.raises(ValueError, match="受賞マーク"):
+        lib_image.upload_pack({"a.jpg": raw})
