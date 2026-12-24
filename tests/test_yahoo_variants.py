@@ -35,3 +35,15 @@ def test_settings_only_can_be_sent_in_bulk():
                 [{"code": "x", **one, "delivery": "2"}], [{"code": "x", **one, "display": "公開"}], [{"code": "x", "postage-set": "a"}]):
         with pytest.raises(ValueError):
             w.yahoo_variants_csv(bad)
+
+
+def test_image_can_be_sent_as_bytes(monkeypatch):
+    """写真は url でなく中身（b64）でも渡せる。JPEG でなければ送らない。"""
+    import base64
+    import pytest
+    from batch import weekend_ship_ne as w
+    ok = {"images": [{"name": "abc-01.jpg", "b64": base64.b64encode(b"\xff\xd8\xff0").decode()}], "dry_run": True}
+    assert w.job_yahoo_variants(ok, None)["images"] == 1
+    ng = {"images": [{"name": "abc-01.jpg", "b64": base64.b64encode(b"PNG0").decode()}], "dry_run": True}
+    with pytest.raises(ValueError):
+        w.job_yahoo_variants(ng, None)

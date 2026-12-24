@@ -1099,8 +1099,9 @@ def yahoo_variants_csv(rows):
 
 def job_yahoo_variants(job, budget):
     """Yahoo の既存の商品の選択肢・コード・価格・公開・画像の並びを項目指定で書き換え、反映を予約する（NE API は使わない）。
-    images=[{name: "<商品コード>.jpg（先頭の写真）か <商品コード>_番号.jpg", url}] があれば画像も上げる（rows を省いて画像だけでもよい）。
+    images=[{name: "<商品コード>.jpg（先頭の写真）か <商品コード>_番号.jpg", url か b64（写真の中身）}] があれば画像も上げる（rows を省いて画像だけでもよい）。
     受け付けは反映の完了ではない。確かめるのは yahoo_upload_results と読み直しで。"""
+    import base64
     import re
     import zipfile
     import requests
@@ -1114,11 +1115,15 @@ def job_yahoo_variants(job, budget):
         for im in images:
             if not re.fullmatch(r"[A-Za-z0-9-]+(_\d{1,2})?\.jpg", im["name"]):
                 raise ValueError("画像の名前は <商品コード>.jpg か <商品コード>_番号.jpg です")
-            r = requests.get(im["url"], timeout=(10, 30))
-            r.raise_for_status()
-            if r.content[:3] != b"\xff\xd8\xff" or len(r.content) > 2 * 1024 * 1024:
+            if im.get("b64"):
+                data = base64.b64decode(im["b64"])
+            else:
+                r = requests.get(im["url"], timeout=(10, 30))
+                r.raise_for_status()
+                data = r.content
+            if data[:3] != b"\xff\xd8\xff" or len(data) > 2 * 1024 * 1024:
                 raise ValueError("画像は2MBまでのJPEGです")
-            z.writestr(im["name"], r.content)
+            z.writestr(im["name"], data)
     if job.get("dry_run"):
         return {"ok": True, "dry_run": True, "count": len(rows), "images": len(images), "bytes": len(body)}
     if images:
