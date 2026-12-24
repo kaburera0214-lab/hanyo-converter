@@ -1170,6 +1170,18 @@ def job_yahoo_upload_results(job, budget):
         return {"ok": False, "error": f"{type(exc).__name__}: {str(exc)[:400]}"}
 
 
+def job_yahoo_lib_image(job, budget):
+    """Yahoo の追加画像。info=名前 なら一覧の1件を読むだけ。items なら写真の決めた範囲だけを差し替える
+    （今の写真が控えと同じときだけ。既定は試し＝送らない）。"""
+    from lib.yahoo_api import lib_image
+    if job.get("info"):
+        return {"ok": True, "found": lib_image.info(str(job["info"]))}
+    items = job.get("items") or []
+    if not items or len(items) > YAHOO_OPTIONS_MAX:
+        return {"ok": False, "error": "items は1〜{}件です".format(YAHOO_OPTIONS_MAX)}
+    return lib_image.replace_parts(items, dry_run=job.get("dry_run") is not False, directory=job.get("directory"))
+
+
 def job_yahoo_new_item(job, budget):
     """Yahoo に新しい商品を1つ出品する（lib/yahoo_api/new_item・type=1 追加。コードが無いことを確かめてから）。
     item=COLUMNS の dict。dry_run なら送らずに確かめだけ。publish=True で反映予約し、getItem で読み直して返す。"""
@@ -2061,7 +2073,7 @@ def job_add_row(job, budget):
 
 JOBS = {"stock_adjust": job_stock_adjust, "goods_items": job_goods_items, "supplier_master": job_supplier_master, "goods_item_set": job_goods_item_set, "goods_merchandise_set": job_goods_merchandise_set, "goods_register": job_goods_register, "new_item_register": job_goods_register, "goods_type_set": job_goods_type_set, "goods_cost_set": job_goods_cost_set, "goods_price_set": job_goods_price_set, "goods_order_rule_set": job_goods_order_rule_set, "goods_name_set": job_goods_name_set, "kehin_fukkatsu": job_goods_merchandise_set, "open_rows": job_open_rows, "row_qty": job_row_qty, "add_row": job_add_row, "order_prep": job_order_prep, "order_upload": job_order_upload,
         "ping": job_ping, "snapshot": job_snapshot, "apply": job_apply, "ship": job_ship,
-        "holds": job_holds, "receipted": job_receipted, "inspect": job_inspect, "fields": job_fields, "csvsrc": job_csvsrc, "history": job_history, "shipped_list": job_shipped_list, "confirm_peek": job_confirm_peek, "wait_reasons": job_wait_reasons, "confirm_stats": job_confirm_stats, "deposit_stats": job_deposit_stats, "yahoo_orders": job_yahoo_orders, "yahoo_item_peek": job_yahoo_item_peek, "yahoo_stock": job_yahoo_stock, "yahoo_item_csv": job_yahoo_item_csv, "yahoo_new_item": job_yahoo_new_item, "yahoo_upload_results": job_yahoo_upload_results, "yahoo_options": job_yahoo_options, "yahoo_variants": job_yahoo_variants, "yahoo_item_text": job_yahoo_item_text, "dokon_peek": job_dokon_peek, "bundle": job_bundle, "unpaid_mall": job_unpaid_mall, "order_amounts": job_order_amounts, "order_notes": job_order_notes, "banchi": job_banchi, "confirm_master": job_confirm_master, "exit": job_exit}
+        "holds": job_holds, "receipted": job_receipted, "inspect": job_inspect, "fields": job_fields, "csvsrc": job_csvsrc, "history": job_history, "shipped_list": job_shipped_list, "confirm_peek": job_confirm_peek, "wait_reasons": job_wait_reasons, "confirm_stats": job_confirm_stats, "deposit_stats": job_deposit_stats, "yahoo_orders": job_yahoo_orders, "yahoo_item_peek": job_yahoo_item_peek, "yahoo_stock": job_yahoo_stock, "yahoo_item_csv": job_yahoo_item_csv, "yahoo_new_item": job_yahoo_new_item, "yahoo_upload_results": job_yahoo_upload_results, "yahoo_lib_image": job_yahoo_lib_image, "yahoo_options": job_yahoo_options, "yahoo_variants": job_yahoo_variants, "yahoo_item_text": job_yahoo_item_text, "dokon_peek": job_dokon_peek, "bundle": job_bundle, "unpaid_mall": job_unpaid_mall, "order_amounts": job_order_amounts, "order_notes": job_order_notes, "banchi": job_banchi, "confirm_master": job_confirm_master, "exit": job_exit}
 
 
 def run_job(job):

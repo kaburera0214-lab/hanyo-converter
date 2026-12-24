@@ -48,7 +48,7 @@ jobs:
         with:
           python-version: "3.11"
 
-      - run: pip install pandas requests google-api-python-client google-auth cryptography
+      - run: pip install pandas requests google-api-python-client google-auth cryptography pillow
 
       - name: weekend ship NE
         env:
