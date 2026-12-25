@@ -1365,14 +1365,8 @@ if res:
     _oo_left = [r for r in results if r.get("ステップ") == runner.STEP_OPEN_ORDERS
                 and r.get("状態") == "スキップ"]
     if _oo_left:
-        _printed = [r["対象"] for r in _oo_left if "送り状を出したあと" in r["メッセージ"]]
-        _ask = [r["対象"] for r in _oo_left if r["対象"] not in _printed]
-        if _ask:
-            st.warning("📞 受注担当に、新しいサイズと伝票番号を伝えてください（発送方法を人が決めます）： "
-                       + "、".join(_ask))
-        if _printed:
-            st.warning("📦 送り状が出たあとの注文です。便を変えるときは左メニューの「便種・個口の変更」で直してください： "
-                       + "、".join(_printed))
+        st.warning("📞 受注担当に、新しいサイズと伝票番号を伝えてください（発送方法を人が決めます）： "
+                   + "、".join(r["対象"] for r in _oo_left))
 
     if res.get("n_dv"):
         # 経路の説明はベタ書きしない（lib/mall_routes.py が正本）。

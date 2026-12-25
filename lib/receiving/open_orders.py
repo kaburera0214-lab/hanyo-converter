@@ -9,12 +9,13 @@
 決まりの正本は decide()。平日の出荷 1,300件（2026-10〜12月）と照合して作った：
 - 全部メール便サイズ → ネコポス（yuup系が1個だけなら ゆうパケット）
 - 宅配サイズが1つでも入る → いちばん大きいサイズで決める
-  100以下はヤマト、120・140・160 は届け先の地域ごとに送料マスタ（NOTIQ Entry）で安いほう、同額なら佐川
+  沖縄あてはゆうパック、100以下はヤマト、120・140・160 は届け先の地域ごとに送料マスタ（NOTIQ Entry）で安いほう、同額なら佐川
 送料マスタの運賃が変わったら SAGAWA_REGIONS を見直す（運賃そのものは公開リポジトリなので書かない）。
 
 直さないもの（理由をつけて「スキップ」で返し、画面に伝票番号を出す）：
-送り状を出したあと（30・40）／今の発送方法が旧サイズの決まりと違う＝人が変えた可能性／個口数が入っている／
-代引き・営業所止め・クール・佐川のシール／サイズや届け先の地域が分からない商品・180サイズ以上・沖縄
+今の発送方法が旧サイズの決まりと違う＝人が変えた可能性／個口数が入っている／別の倉庫から出る／
+サイズや届け先の地域が分からない商品・180サイズ以上
+（代引き・営業所止め・クール便は扱っていないので見ない。2026-12-25 ユーザー確認・10月以降の出荷 2,767件でも0件）
 
 call(endpoint, params) は NE API を1回呼ぶ関数（画面なら lib.ne_api.client.call、バッチなら budget.call）。
 """
@@ -30,7 +31,17 @@ YAMATO, NEKOPOS, SAGAWA, YUPACK, YUPACKET = "20", "28", "17", "30", "35"
 NAMES = {YAMATO: "ヤマト宅急便", NEKOPOS: "ネコポス", SAGAWA: "佐川宅配便",
          YUPACK: "ゆうパック", YUPACKET: "ゆうパケット"}
 # 送り状の種類（NEは発送方法を変えても直さない。0=発払い・A=ネコポス。ほかは空）
-INVOICE_OF = {YAMATO: "0", NEKOPOS: "A", SAGAWA: "", YUPACKET: ""}
+INVOICE_OF = {YAMATO: "0", NEKOPOS: "A", SAGAWA: "", YUPACK: "", YUPACKET: ""}
+# 会社ごとの時間帯コード（NE。会社ごとに違う）。10/1〜12/25 の出荷 2,767件に出た時間のうち、無いのはヤマト12〜14時の1件だけ＝人に回す
+TIME_CODE = {
+    YAMATO: {"午前": "0812", "14-16": "1416", "16-18": "1618", "18-20": "1820", "19-21": "1921", "18-21": "1820"},
+    SAGAWA: {"午前": "01", "14-16": "14", "16-18": "16", "18-20": "18", "19-21": "19", "18-21": "04"},
+    YUPACK: {"午前": "60", "14-16": "63", "16-18": "64", "18-20": "65", "19-21": "57", "18-21": "65"},
+}
+# コード → 時間（18〜21時を持つのは佐川だけなので、ほかの会社では先に書いた18〜20時に戻す）
+_HOUR_OF = {co: {v: k for k, v in reversed(list(d.items()))} for co, d in TIME_CODE.items()}
+SEALS = ["receive_order_seal{}_id".format(i) for i in range(1, 5)]
+SEAL_HOUR = {"020": "午前", "023": "14-16", "024": "16-18", "025": "18-20", "026": "19-21", "021": "18-21"}
 
 _AREA = {
     "北海道": "北海道",
@@ -62,12 +73,15 @@ ROW_FIELDS = ["receive_order_row_receive_order_id", "receive_order_row_no", "rec
               "receive_order_row_goods_name", "receive_order_row_quantity", "receive_order_row_cancel_flag",
               "receive_order_order_status_id", "receive_order_cancel_type_id", "receive_order_last_modified_date",
               "receive_order_delivery_id", "receive_order_delivery_cut_form_note", "receive_order_gruoping_tag",
-              "receive_order_worker_text", "receive_order_payment_method_name", "receive_order_consignee_address1",
-              "receive_order_hope_delivery_time_slot_id", "receive_order_temperature_id",
-              "receive_order_business_office_stop_id", "receive_order_delivery_method_id",
+              "receive_order_worker_text", "receive_order_consignee_address1",
+              "receive_order_hope_delivery_time_slot_id", "receive_order_delivery_method_id",
               "receive_order_seal1_id", "receive_order_seal2_id", "receive_order_seal3_id", "receive_order_seal4_id"]
-OPEN_STATUS = "1,2,20,30,40"
-BEFORE_PRINT = {"1", "2", "20"}
+OPEN_STATUS = "1,2,20"          # 送り状を出す前だけ。受発注は入荷の前に送り状を出さない（2026-12-25 ユーザー確認）
+
+
+def _co(delivery_id):
+    """時間帯コードの持ち主。ネコポスの伝票に入っている時間はヤマトのコード。"""
+    return YAMATO if delivery_id == NEKOPOS else delivery_id
 
 
 def _s(v):
@@ -111,7 +125,7 @@ def decide(items, pref):
             return "", "サイズが「{}」の商品がある".format(s or "空欄")
         boxes.append(int(s))
     if pref == "沖縄県":
-        return "", "沖縄あて"
+        return YUPACK, ""        # 沖縄あての宅配便はゆうパック（2026-12-25 ユーザー確認）
     big = max(boxes)
     if big <= 100:
         return YAMATO, ""
@@ -127,21 +141,32 @@ def _blocked(o, to):
     if "RSL" in tag or "野口出荷" in tag:
         return "別の倉庫から出る注文"
     if _s(o.get("receive_order_delivery_cut_form_note")):
-        return "個口数が入っている"
-    pay = _s(o.get("receive_order_payment_method_name"))
-    if "代引" in pay or "代金引換" in pay:
-        return "代引き"
-    if _s(o.get("receive_order_business_office_stop_id")) not in ("", "0"):
-        return "営業所止め"
-    if _s(o.get("receive_order_temperature_id")) not in ("", "0"):
-        return "クール便"
-    if any(_s(o.get("receive_order_seal{}_id".format(i))) for i in range(1, 5)):
-        return "佐川のシールの指定がある"
-    frm = _s(o.get("receive_order_delivery_id"))
-    # 時間帯のコードは会社ごとに違う。ヤマトどうしは同じ。ネコポスは指定なしで出す（2026-12-16 ユーザー決定）
-    if _s(o.get("receive_order_hope_delivery_time_slot_id")) and to != NEKOPOS and not {frm, to} <= {YAMATO, NEKOPOS}:
-        return "配達時間の指定がある"
+        return "個口数が入っている"          # サイズが変わると個口も変わるので、人が決める
+    if linked_fields(o, to).get("receive_order_hope_delivery_time_slot_id") == "":
+        return "新しい会社に無い時間帯の指定がある"     # 指定を黙って消さない
     return ""
+
+
+def linked_fields(o, to):
+    """発送方法と一緒に直す項目。NEは発送方法を変えても、時間帯などのコードを新しい会社に合わせてくれない。
+
+    時間帯は新しい会社の同じ時間に読み替える（2026-12-25 ユーザー確認）。ヤマトとゆうパックに無い
+    佐川の18〜21時は18〜20時にする。メール便は時間を指定できないので、値はそのまま（2026-12-16 ユーザー決定）。
+    佐川のシール（配達指定日・時間帯指定）は佐川だけのものなので、時間を読み取ってから消す。
+    """
+    f = {"receive_order_delivery_id": to, "receive_order_invoice_id": INVOICE_OF[to]}
+    seals = [_s(o.get(k)) for k in SEALS]
+    f.update({k: "" for k, v in zip(SEALS, seals) if v})
+    if _s(o.get("receive_order_delivery_method_id")):
+        f["receive_order_delivery_method_id"] = ""
+    if to in (NEKOPOS, YUPACKET):
+        return f
+    frm = _s(o.get("receive_order_delivery_id"))
+    code = _s(o.get("receive_order_hope_delivery_time_slot_id"))
+    hour = _HOUR_OF.get(_co(frm), {}).get(code) or next((SEAL_HOUR[s] for s in seals if s in SEAL_HOUR), "")
+    if _co(frm) != _co(to) and (code or hour):
+        f["receive_order_hope_delivery_time_slot_id"] = TIME_CODE[to].get(hour, "")
+    return f
 
 
 def plan_orders(rows, sizes, changes):
@@ -176,9 +201,6 @@ def plan_orders(rows, sizes, changes):
         if to and frm == to:
             rec["action"] = "same"
             continue
-        if _s(o.get("receive_order_order_status_id")) not in BEFORE_PRINT:
-            rec["reason"] = "送り状を出したあと"
-            continue
         if not to:
             continue
         before, _ = decide(old, pref)
@@ -192,10 +214,10 @@ def plan_orders(rows, sizes, changes):
 
 
 def update_xml(rec, note):
-    """発送方法・送り状・作業用欄だけを書く。作業用欄は先頭に足す（前のメモを消さない）。"""
+    """発送方法と、それに連動する項目・作業用欄だけを書く。作業用欄は先頭に足す（前のメモを消さない）。"""
     old = _s(rec["row"].get("receive_order_worker_text"))
-    f = {"receive_order_delivery_id": rec["to"], "receive_order_invoice_id": INVOICE_OF[rec["to"]],
-         "receive_order_worker_text": note + ("\n" + old if old else "")}
+    f = linked_fields(rec["row"], rec["to"])
+    f["receive_order_worker_text"] = note + ("\n" + old if old else "")
     return ('<?xml version="1.0" encoding="utf-8"?><root><receiveorder_base>'
             + "".join("<{0}>{1}</{0}>".format(k, escape(v)) for k, v in f.items())
             + "</receiveorder_base></root>")

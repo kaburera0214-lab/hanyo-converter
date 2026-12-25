@@ -25,13 +25,15 @@ from lib.receiving import runner  # noqa: E402
     ([("140", 1)], "福岡県", oo.SAGAWA),
     ([("160", 1)], "愛知県", oo.YAMATO),
     ([("160", 1)], "大阪府", oo.SAGAWA),
+    ([("60", 1)], "沖縄県", oo.YUPACK),
+    ([("nekop", 1)], "沖縄県", oo.NEKOPOS),
 ])
 def test_decide(items, pref, want):
     assert oo.decide(items, pref) == (want, "")
 
 
 @pytest.mark.parametrize("items,pref", [
-    ([("180", 1)], "東京都"), ([("", 1)], "東京都"), ([("60", 1)], "沖縄県"), ([("160", 1)], "")])
+    ([("180", 1)], "東京都"), ([("", 1)], "東京都"), ([("160", 1)], "")])
 def test_decide_says_unknown(items, pref):
     to, why = oo.decide(items, pref)
     assert to == "" and why
@@ -89,18 +91,45 @@ def test_cancelled_rows_and_wrapping_are_ignored():
 
 
 @pytest.mark.parametrize("kw,word", [
-    ({"order_status_id": "40"}, "送り状"), ({"delivery_id": "17"}, "人が変えた"), ({"delivery_cut_form_note": "2"}, "個口"),
-    ({"payment_method_name": "代金引換"}, "代引き"), ({"business_office_stop_id": "1"}, "営業所"),
-    ({"temperature_id": "2"}, "クール"), ({"gruoping_tag": "[野口出荷]"}, "別の倉庫"), ({"seal1_id": "011"}, "シール")])
+    ({"delivery_id": "17"}, "人が変えた"), ({"delivery_cut_form_note": "2"}, "個口"),
+    ({"gruoping_tag": "[野口出荷]"}, "別の倉庫")])
 def test_not_fixed_automatically(kw, word):
     r = one([row(**kw)])
     assert r["action"] == "manual" and word in r["reason"]
 
 
-def test_time_slot():
-    assert one([row(hope_delivery_time_slot_id="0812")])["action"] == "fix"      # ネコポスは指定なしで出す
+T = "receive_order_hope_delivery_time_slot_id"
+
+
+@pytest.mark.parametrize("frm,code,to,want", [
+    (oo.YAMATO, "0812", oo.SAGAWA, "01"), (oo.YAMATO, "1820", oo.SAGAWA, "18"), (oo.YAMATO, "1921", oo.YUPACK, "57"),
+    (oo.SAGAWA, "14", oo.YAMATO, "1416"), (oo.SAGAWA, "18", oo.YAMATO, "1820"), (oo.SAGAWA, "04", oo.YAMATO, "1820"),
+    (oo.YUPACK, "60", oo.YAMATO, "0812"), (oo.NEKOPOS, "1618", oo.SAGAWA, "16")])
+def test_time_is_translated_to_new_carrier(frm, code, to, want):
+    assert oo.linked_fields({"receive_order_delivery_id": frm, T: code}, to)[T] == want
+
+
+def test_time_is_untouched_when_code_is_same_or_mail():
+    assert T not in oo.linked_fields({"receive_order_delivery_id": oo.YAMATO, T: "0812"}, oo.NEKOPOS)
+    assert T not in oo.linked_fields({"receive_order_delivery_id": oo.NEKOPOS, T: "0812"}, oo.YAMATO)
+    assert T not in oo.linked_fields({"receive_order_delivery_id": oo.YAMATO}, oo.SAGAWA)
+
+
+def test_sagawa_seals_are_read_then_removed():
+    f = oo.linked_fields({"receive_order_delivery_id": oo.SAGAWA, "receive_order_seal1_id": "025",
+                          "receive_order_seal2_id": "005", "receive_order_delivery_method_id": "001"}, oo.YAMATO)
+    assert f[T] == "1820"
+    assert f["receive_order_seal1_id"] == f["receive_order_seal2_id"] == f["receive_order_delivery_method_id"] == ""
+
+
+def test_order_with_time_is_fixed():
     r = one([row(hope_delivery_time_slot_id="0812")], ch={"a1": ("60", "160")})
-    assert r["action"] == "manual" and "時間" in r["reason"]
+    assert r["action"] == "fix" and "<{0}>01</{0}>".format(T) in oo.update_xml(r, "メモ")
+
+
+def test_unknown_time_is_not_dropped():
+    r = one([row(hope_delivery_time_slot_id="1214")], ch={"a1": ("60", "160")})
+    assert r["action"] == "manual" and "時間帯" in r["reason"]
 
 
 class FakeNE:
@@ -122,7 +151,7 @@ def test_no_call_when_delivery_cannot_change():
 
 
 def test_runner_fixes_and_keeps_memo(monkeypatch):
-    ne = FakeNE([row(), row(oid="2", order_status_id="40")])
+    ne = FakeNE([row(), row(oid="2", delivery_cut_form_note="2")])
     monkeypatch.setattr(runner.ne_client, "call", ne)
     results, failed = runner.execute({"open_orders": [{"code": "A1", "old": "60", "new": "nekop"}]})
     assert failed == {}
