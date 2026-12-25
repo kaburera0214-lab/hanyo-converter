@@ -1,0 +1,252 @@
+# -*- coding: utf-8 -*-
+"""
+もらっている注文（出荷前の受注伝票）の発送方法を、変更後の配送サイズにそろえる。
+
+受発注の商品は、注文を受けたとき（受注自動処理onAWS が発送方法を決めるとき）に箱の大きさが分かっておらず、
+入荷してから項目1が変わる。商品マスタだけ直しても、先にもらっていた注文は古い便のまま出ていた。
+
+基準（2026-12-25 ユーザー決定）：**変更後のサイズで今注文が入ったら付く発送方法**にそろえる。
+決まりの正本は decide()。平日の出荷 1,300件（2026-10〜12月）と照合して作った：
+- 全部メール便サイズ → ネコポス（yuup系が1個だけなら ゆうパケット）
+- 宅配サイズが1つでも入る → いちばん大きいサイズで決める
+  100以下はヤマト、120・140・160 は届け先の地域ごとに送料マスタ（NOTIQ Entry）で安いほう、同額なら佐川
+送料マスタの運賃が変わったら SAGAWA_REGIONS を見直す（運賃そのものは公開リポジトリなので書かない）。
+
+直さないもの（理由をつけて「スキップ」で返し、画面に伝票番号を出す）：
+送り状を出したあと（30・40）／今の発送方法が旧サイズの決まりと違う＝人が変えた可能性／個口数が入っている／
+代引き・営業所止め・クール・佐川のシール／サイズや届け先の地域が分からない商品・180サイズ以上・沖縄
+
+call(endpoint, params) は NE API を1回呼ぶ関数（画面なら lib.ne_api.client.call、バッチなら budget.call）。
+"""
+import datetime
+import re
+from xml.sax.saxutils import escape
+
+ROW_EP = "api_v1_receiveorder_row/search"
+GOODS_EP = "api_v1_master_goods/search"
+UPDATE_EP = "api_v1_receiveorder_base/update"
+
+YAMATO, NEKOPOS, SAGAWA, YUPACK, YUPACKET = "20", "28", "17", "30", "35"
+NAMES = {YAMATO: "ヤマト宅急便", NEKOPOS: "ネコポス", SAGAWA: "佐川宅配便",
+         YUPACK: "ゆうパック", YUPACKET: "ゆうパケット"}
+# 送り状の種類（NEは発送方法を変えても直さない。0=発払い・A=ネコポス。ほかは空）
+INVOICE_OF = {YAMATO: "0", NEKOPOS: "A", SAGAWA: "", YUPACKET: ""}
+
+_AREA = {
+    "北海道": "北海道",
+    "北東北": "青森県 岩手県 秋田県",
+    "南東北": "宮城県 山形県 福島県",
+    "関東": "茨城県 栃木県 群馬県 埼玉県 千葉県 東京都 神奈川県 山梨県",
+    "信越": "新潟県 長野県",
+    "北陸": "富山県 石川県 福井県",
+    "東海": "岐阜県 静岡県 愛知県 三重県",
+    "関西": "滋賀県 京都府 大阪府 兵庫県 奈良県 和歌山県",
+    "中国": "鳥取県 島根県 岡山県 広島県 山口県",
+    "四国": "徳島県 香川県 愛媛県 高知県",
+    "九州": "福岡県 佐賀県 長崎県 大分県 熊本県 宮崎県 鹿児島県",
+}
+AREA_OF = {p: a for a, ps in _AREA.items() for p in ps.split()}
+_PREF_RE = re.compile(r"^\s*(" + "|".join(AREA_OF) + "|沖縄県)")
+
+# サイズ → 佐川にする地域（ほかはヤマト）。送料マスタ 2026-08-08 以降の版で確認（2026-12-25）
+SAGAWA_REGIONS = {
+    120: {"関東"},
+    140: {"北海道", "関東", "北陸", "中国", "四国", "九州"},
+    160: {"北海道", "北東北", "南東北", "関東", "北陸", "関西", "中国", "四国", "九州"},
+}
+MAIL_RE = re.compile(r"^(nekop|yuup[123])$")
+KNOWN_SIZES = {60, 80, 100, 120, 140, 160}
+
+ROW_FIELDS = ["receive_order_row_receive_order_id", "receive_order_row_no", "receive_order_row_goods_id",
+              "receive_order_row_goods_name", "receive_order_row_quantity", "receive_order_row_cancel_flag",
+              "receive_order_order_status_id", "receive_order_cancel_type_id", "receive_order_last_modified_date",
+              "receive_order_delivery_id", "receive_order_delivery_cut_form_note", "receive_order_gruoping_tag",
+              "receive_order_worker_text", "receive_order_payment_method_name", "receive_order_consignee_address1",
+              "receive_order_hope_delivery_time_slot_id", "receive_order_temperature_id",
+              "receive_order_business_office_stop_id", "receive_order_delivery_method_id",
+              "receive_order_seal1_id", "receive_order_seal2_id", "receive_order_seal3_id", "receive_order_seal4_id"]
+OPEN_STATUS = "1,2,20,30,40"
+BEFORE_PRINT = {"1", "2", "20"}
+
+
+def _s(v):
+    return str(v if v is not None else "").strip()
+
+
+def size_class(size):
+    """便の決まり方が同じサイズをまとめる。旧と新で同じなら、もらっている注文の便は変わらない。"""
+    s = _s(size).lower()
+    if s.startswith("yuup"):
+        return "yuup"
+    if MAIL_RE.match(s):
+        return s
+    if s in ("", "60", "80", "100"):       # 空欄はAWSが宅急便にしている（2026-12 の出荷で確認）
+        return "〜100"
+    return s
+
+
+def needs_check(old, new):
+    return size_class(old) != size_class(new)
+
+
+def pref_of(address):
+    m = _PREF_RE.match(_s(address))
+    return m.group(1) if m else ""
+
+
+def decide(items, pref):
+    """今注文が入ったら付く発送方法。items: [(項目1, 個数)]。返り値 (発送方法ID, 決められない理由)。"""
+    if not items:
+        return "", "商品がありません"
+    sizes = [_s(s).lower() for s, _ in items]
+    if all(MAIL_RE.match(s) for s in sizes):
+        single = len(items) == 1 and int(items[0][1]) == 1
+        return (YUPACKET if single and sizes[0].startswith("yuup") else NEKOPOS), ""
+    boxes = []
+    for s in sizes:
+        if MAIL_RE.match(s):
+            continue
+        if not s.isdigit() or int(s) not in KNOWN_SIZES:
+            return "", "サイズが「{}」の商品がある".format(s or "空欄")
+        boxes.append(int(s))
+    if pref == "沖縄県":
+        return "", "沖縄あて"
+    big = max(boxes)
+    if big <= 100:
+        return YAMATO, ""
+    area = AREA_OF.get(pref)
+    if not area:
+        return "", "届け先の都道府県が読めない"
+    return (SAGAWA if area in SAGAWA_REGIONS[big] else YAMATO), ""
+
+
+def _blocked(o, to):
+    """自動で直さない理由（無ければ空）。"""
+    tag = _s(o.get("receive_order_gruoping_tag"))
+    if "RSL" in tag or "野口出荷" in tag:
+        return "別の倉庫から出る注文"
+    if _s(o.get("receive_order_delivery_cut_form_note")):
+        return "個口数が入っている"
+    pay = _s(o.get("receive_order_payment_method_name"))
+    if "代引" in pay or "代金引換" in pay:
+        return "代引き"
+    if _s(o.get("receive_order_business_office_stop_id")) not in ("", "0"):
+        return "営業所止め"
+    if _s(o.get("receive_order_temperature_id")) not in ("", "0"):
+        return "クール便"
+    if any(_s(o.get("receive_order_seal{}_id".format(i))) for i in range(1, 5)):
+        return "佐川のシールの指定がある"
+    frm = _s(o.get("receive_order_delivery_id"))
+    # 時間帯のコードは会社ごとに違う。ヤマトどうしは同じ。ネコポスは指定なしで出す（2026-12-16 ユーザー決定）
+    if _s(o.get("receive_order_hope_delivery_time_slot_id")) and to != NEKOPOS and not {frm, to} <= {YAMATO, NEKOPOS}:
+        return "配達時間の指定がある"
+    return ""
+
+
+def plan_orders(rows, sizes, changes):
+    """出荷前の明細から、直す伝票と、人が見る伝票を決める（純関数・テスト対象）。
+
+    rows: ROW_FIELDS の行（伝票の全明細）／ sizes: {商品コード小文字: 今の項目1} ／
+    changes: {商品コード小文字: (旧項目1, 新項目1)}
+    返り値 [{order_id, action: fix|manual|same, from, to, reason, row}]
+    """
+    by = {}
+    for r in rows:
+        if _s(r.get("receive_order_row_cancel_flag")) not in ("", "0"):
+            continue
+        if _s(r.get("receive_order_cancel_type_id")) not in ("", "0"):
+            continue
+        by.setdefault(_s(r["receive_order_row_receive_order_id"]), []).append(r)
+    out = []
+    for oid in sorted(by):
+        lines = [r for r in by[oid] if not _s(r.get("receive_order_row_goods_name")).startswith("ラッピング")]
+        codes = [_s(r["receive_order_row_goods_id"]).lower() for r in lines]
+        if not any(c in changes for c in codes):
+            continue
+        o, qty = lines[0], [int(float(r.get("receive_order_row_quantity") or 0)) for r in lines]
+        pref = pref_of(o.get("receive_order_consignee_address1"))
+        new = [(changes[c][1] if c in changes else sizes.get(c, ""), q) for c, q in zip(codes, qty)]
+        # 旧サイズの空欄は、AWSが宅急便にしている（60 と同じ扱い）
+        old = [((changes[c][0] or "60") if c in changes else sizes.get(c, ""), q) for c, q in zip(codes, qty)]
+        frm = _s(o.get("receive_order_delivery_id"))
+        to, why = decide(new, pref)
+        rec = {"order_id": oid, "from": frm, "to": to, "reason": why, "row": o, "action": "manual"}
+        out.append(rec)
+        if to and frm == to:
+            rec["action"] = "same"
+            continue
+        if _s(o.get("receive_order_order_status_id")) not in BEFORE_PRINT:
+            rec["reason"] = "送り状を出したあと"
+            continue
+        if not to:
+            continue
+        before, _ = decide(old, pref)
+        if before != frm:
+            rec["reason"] = "今の発送方法が決まりと違う（人が変えた可能性）"
+            continue
+        rec["reason"] = _blocked(o, to)
+        if not rec["reason"]:
+            rec["action"] = "fix"
+    return out
+
+
+def update_xml(rec, note):
+    """発送方法・送り状・作業用欄だけを書く。作業用欄は先頭に足す（前のメモを消さない）。"""
+    old = _s(rec["row"].get("receive_order_worker_text"))
+    f = {"receive_order_delivery_id": rec["to"], "receive_order_invoice_id": INVOICE_OF[rec["to"]],
+         "receive_order_worker_text": note + ("\n" + old if old else "")}
+    return ('<?xml version="1.0" encoding="utf-8"?><root><receiveorder_base>'
+            + "".join("<{0}>{1}</{0}>".format(k, escape(v)) for k, v in f.items())
+            + "</receiveorder_base></root>")
+
+
+def _search(call, endpoint, fields, filters, page=10000):
+    out, offset = [], 0
+    while True:
+        params = {"fields": ",".join(fields), "limit": str(page), "offset": str(offset)}
+        params.update(filters)
+        data = call(endpoint, params).get("data") or []
+        out.extend(data)
+        if len(data) < page:
+            return out
+        offset += page
+
+
+def find(call, changes):
+    """changes: [{code, old, new}] → plan_orders の結果。便が変わらないサイズ変更ならNEを呼ばない。"""
+    ch = {_s(c["code"]).lower(): (_s(c.get("old")), _s(c["new"])) for c in changes
+          if needs_check(c.get("old"), c["new"])}
+    if not ch:
+        return []
+    names = [_s(c["code"]) for c in changes if _s(c["code"]).lower() in ch]
+    hit = _search(call, ROW_EP, ["receive_order_row_receive_order_id"],
+                  {"receive_order_row_goods_id-in": ",".join(names), "receive_order_row_cancel_flag-eq": "0",
+                   "receive_order_cancel_type_id-eq": "0", "receive_order_order_status_id-in": OPEN_STATUS})
+    ids = sorted({_s(r["receive_order_row_receive_order_id"]) for r in hit})
+    if not ids:
+        return []
+    rows = []
+    for i in range(0, len(ids), 200):
+        rows += _search(call, ROW_EP, ROW_FIELDS, {"receive_order_row_receive_order_id-in": ",".join(ids[i:i + 200])})
+    others = sorted({_s(r["receive_order_row_goods_id"]) for r in rows
+                     if _s(r["receive_order_row_goods_id"]).lower() not in ch})
+    sizes = {}
+    for i in range(0, len(others), 200):
+        for g in _search(call, GOODS_EP, ["goods_id", "goods_1_item"], {"goods_id-in": ",".join(others[i:i + 200])}):
+            sizes[_s(g["goods_id"]).lower()] = _s(g.get("goods_1_item"))
+    return plan_orders(rows, sizes, ch)
+
+
+def apply_one(call, rec, today=None):
+    """1伝票を直す。読んだあとにNEで更新されていれば、NEが断る（上書きしない）。"""
+    day = today or (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=9)).date()
+    note = "【入荷登録 {:%m/%d}】配送サイズの変更で {}→{}".format(day, NAMES[rec["from"]], NAMES[rec["to"]])
+    call(UPDATE_EP, {"receive_order_id": rec["order_id"],
+                     "receive_order_last_modified_date": rec["row"]["receive_order_last_modified_date"],
+                     "data": update_xml(rec, note)})
+
+
+def public(rec):
+    """画面・記録に出してよい分だけ（届け先・メモは出さない）。"""
+    return {"order_id": rec["order_id"], "action": rec["action"], "from": NAMES.get(rec["from"], rec["from"]),
+            "to": NAMES.get(rec["to"], ""), "reason": rec["reason"]}

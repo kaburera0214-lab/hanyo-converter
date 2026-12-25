@@ -1945,6 +1945,28 @@ def job_open_rows(job, budget):
     return {"ok": True, "since": since, "orders": orders, "rows": rows}
 
 
+def job_open_orders(job, budget):
+    """もらっている注文の発送方法を、変更後の配送サイズにそろえる（決まりは lib/receiving/open_orders.py）。
+    ふだんは入荷登録の画面が直す。ここは試運転と、画面を通らなかった分の直し用。
+    changes=[{code, old, new}]。直すのは apply_ids に書いた伝票だけ（無ければ読むだけ）。届け先は返さない。"""
+    from lib.receiving import open_orders as oo
+    only = {str(x) for x in job.get("apply_ids") or []}
+    results = []
+    for rec in oo.find(budget.call, job.get("changes") or []):
+        r = oo.public(rec)
+        if rec["action"] == "fix" and rec["order_id"] in only and not job.get("dry_run"):
+            try:
+                oo.apply_one(budget.call, rec)
+                r["applied"] = True
+            except Exception as exc:  # noqa: BLE001
+                r.update(applied=False, error=str(exc)[:300])
+        results.append(r)
+    # 今月の NE API の内訳（割り振りの見直し用。NE API は呼ばない）
+    used = usage._read()
+    return {"ok": all(r.get("applied") is not False for r in results), "results": results,
+            "ne_usage": {k: used.get(k) for k in ("month", "calls", "by", "prev_calls", "prev_by")}}
+
+
 def row_update_xml(changes, recalc=False):
     """受注明細の数・キャンセルだけを書く update の data（XML）。changes: [{row_no, quantity?|cancel?}]
     recalc：同じ更新で再計算フラグも送る（明細を取り消しても、再計算を同じ更新で送らないと商品計・総合計が元のまま。
@@ -2076,7 +2098,7 @@ def job_add_row(job, budget):
     return {"ok": all(r["ok"] for r in results), "results": results, "rows_after": after}
 
 
-JOBS = {"stock_adjust": job_stock_adjust, "goods_items": job_goods_items, "supplier_master": job_supplier_master, "goods_item_set": job_goods_item_set, "goods_merchandise_set": job_goods_merchandise_set, "goods_register": job_goods_register, "new_item_register": job_goods_register, "goods_type_set": job_goods_type_set, "goods_cost_set": job_goods_cost_set, "goods_price_set": job_goods_price_set, "goods_order_rule_set": job_goods_order_rule_set, "goods_name_set": job_goods_name_set, "kehin_fukkatsu": job_goods_merchandise_set, "open_rows": job_open_rows, "row_qty": job_row_qty, "add_row": job_add_row, "order_prep": job_order_prep, "order_upload": job_order_upload,
+JOBS = {"stock_adjust": job_stock_adjust, "goods_items": job_goods_items, "supplier_master": job_supplier_master, "goods_item_set": job_goods_item_set, "goods_merchandise_set": job_goods_merchandise_set, "goods_register": job_goods_register, "new_item_register": job_goods_register, "goods_type_set": job_goods_type_set, "goods_cost_set": job_goods_cost_set, "goods_price_set": job_goods_price_set, "goods_order_rule_set": job_goods_order_rule_set, "goods_name_set": job_goods_name_set, "kehin_fukkatsu": job_goods_merchandise_set, "open_rows": job_open_rows, "open_orders": job_open_orders, "row_qty": job_row_qty, "add_row": job_add_row, "order_prep": job_order_prep, "order_upload": job_order_upload,
         "ping": job_ping, "snapshot": job_snapshot, "apply": job_apply, "ship": job_ship,
         "holds": job_holds, "receipted": job_receipted, "inspect": job_inspect, "fields": job_fields, "csvsrc": job_csvsrc, "history": job_history, "shipped_list": job_shipped_list, "confirm_peek": job_confirm_peek, "wait_reasons": job_wait_reasons, "confirm_stats": job_confirm_stats, "deposit_stats": job_deposit_stats, "yahoo_orders": job_yahoo_orders, "yahoo_item_peek": job_yahoo_item_peek, "yahoo_stock": job_yahoo_stock, "yahoo_item_csv": job_yahoo_item_csv, "yahoo_new_item": job_yahoo_new_item, "yahoo_upload_results": job_yahoo_upload_results, "yahoo_lib_image": job_yahoo_lib_image, "yahoo_options": job_yahoo_options, "yahoo_variants": job_yahoo_variants, "yahoo_item_text": job_yahoo_item_text, "dokon_peek": job_dokon_peek, "bundle": job_bundle, "unpaid_mall": job_unpaid_mall, "order_amounts": job_order_amounts, "order_notes": job_order_notes, "banchi": job_banchi, "confirm_master": job_confirm_master, "exit": job_exit}
 
