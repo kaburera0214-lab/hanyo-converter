@@ -13,6 +13,8 @@ JANをスキャン → 商品マスタから商品コード・商品名を自動
   ⑤ Yahoo 販売価格 … updateItems（sale_price空／member_price=2%引き）→ reservePublish
   ⑥ Yahoo 配送グループ … 現在値をgetItemで確認し、便種が違うものだけ
      uploadItemFile（項目指定）→ reservePublish。反映は非同期なので日次で確認する
+  ⑦ もらっている注文の発送方法 … 出荷前の注文を、変更後のサイズで今注文が入ったら付く便に
+     そろえる（決まりは lib/receiving/open_orders.py が正本。2026-12-25 ユーザー決定）
 
 **どのモールの何をAPIで反映し、何が手動で残るかは lib/mall_routes.py が正本。**
 画面の案内文はすべてそこから組み立てる（経路の説明をこのファイルに直接書かないこと。
@@ -101,7 +103,7 @@ st.caption("JANをスキャン → 資材・ロケーション・配送サイズ
 from lib import master_store, pending_retry_ui
 from lib.ne_api import client as ne_client
 from lib.pricing import calc, export as ex, masters, rakuten_price
-from lib.receiving import master as recv_master, plan as rp, runner, yahoo_queue as yq
+from lib.receiving import master as recv_master, open_orders, plan as rp, runner, yahoo_queue as yq
 from lib.yahoo_api import client as yahoo_client
 
 product_folder = master_store.folder_id()
@@ -1196,13 +1198,18 @@ if plan_rows and not _plan_stale:
                     "group_bins": _settings.get(mall_routes.YAHOO_GROUP_BINS_KEY) or {},
                     "folder": product_folder,   # 反映確認待ちの控えを積む先
                 } if dv_rows else {},
+                # もらっている注文。便の決まり方が変わるサイズ変更だけ（変わらないならNEを呼ばない）
+                "open_orders": [{"code": r["商品コード"], "old": r["旧項目1"], "new": r["新項目1"]}
+                                for r in plan_rows
+                                if open_orders.needs_check(r["旧項目1"], r["新項目1"])],
                 # マスタがNE APIから取ったもの（master_auto_…）なら商品コードはNEの表記どおり＝存在確認を省く
                 "codes_from_ne": str(master_meta or "").startswith("master_auto_"),
             }
             total_units = ((1 if tasks["ne_main"] else 0) + (1 if tasks["ne_price"] else 0)
                            + len(tasks["rakuten_delivery"]) + len(tasks["rakuten_price"])
                            + (1 if tasks["yahoo_price"] else 0)
-                           + (1 if tasks["yahoo_delivery"] else 0))
+                           + (1 if tasks["yahoo_delivery"] else 0)
+                           + (1 if tasks["open_orders"] else 0))
             bar = st.progress(0.0, text="更新中…")
             _done = {"n": 0}
 
@@ -1354,6 +1361,18 @@ if res:
                    "（プラン・実行結果・Yahoo用CSVを含む）")
         if res["url"]:
             st.link_button("📁 証跡フォルダを開く", res["url"])
+
+    _oo_left = [r for r in results if r.get("ステップ") == runner.STEP_OPEN_ORDERS
+                and r.get("状態") == "スキップ"]
+    if _oo_left:
+        _printed = [r["対象"] for r in _oo_left if "送り状を出したあと" in r["メッセージ"]]
+        _ask = [r["対象"] for r in _oo_left if r["対象"] not in _printed]
+        if _ask:
+            st.warning("📞 受注担当に、新しいサイズと伝票番号を伝えてください（発送方法を人が決めます）： "
+                       + "、".join(_ask))
+        if _printed:
+            st.warning("📦 送り状が出たあとの注文です。便を変えるときは左メニューの「便種・個口の変更」で直してください： "
+                       + "、".join(_printed))
 
     if res.get("n_dv"):
         # 経路の説明はベタ書きしない（lib/mall_routes.py が正本）。

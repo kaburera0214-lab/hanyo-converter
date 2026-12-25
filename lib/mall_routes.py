@@ -69,6 +69,11 @@ ROUTES = [
           api_symbol="lib.ne_api.goods:upload_goods",
           checked="2026-09-09"),
 
+    Route("ネクストエンジン", "open_orders", "もらっている注文の発送方法",
+          API, "配送サイズが変わったとき、出荷前の注文をNE APIで自動更新します。",
+          api_symbol="lib.receiving.open_orders:apply_one",
+          checked="2026-12-25"),
+
     Route("楽天", "delivery_set", "配送方法セット（便種の切替）",
           API, "RMS APIで自動更新します。",
           api_symbol="lib.pricing.rakuten_price:set_shipping_method_group",

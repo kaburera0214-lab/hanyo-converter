@@ -14,6 +14,7 @@ tasks（page 21 が組み立てる）:
   rakuten_price:    [{商品管理番号, sku_prices, 対象コード}]    … 価格PATCH
   yahoo_delivery:   {"rows": [{code, 便種}], "group_no": {便種: No},
                      "group_bins": {No: 便種}}                … 配送グループ（項目指定アップロード）
+  open_orders:      [{code, old, new}]                   … もらっている注文の発送方法（決まりは open_orders.py）
   codes_from_ne:    True なら商品コードの存在確認を省く（マスタがNE APIから取ったもののとき）
 
 返り値: (results, failed)
@@ -23,7 +24,7 @@ tasks（page 21 が組み立てる）:
 from lib.event import rms_api
 from lib.ne_api import client as ne_client, goods
 from lib.pricing import rakuten_price
-from lib.receiving import plan as rp
+from lib.receiving import open_orders as oo, plan as rp
 from lib.step_guard import run_step
 
 STEP_NE_MAIN = "① NEロケーション・項目1"
@@ -32,6 +33,7 @@ STEP_RAKUTEN_DELIVERY = "③ 楽天 配送方法セット"
 STEP_RAKUTEN_PRICE = "④ 楽天 販売価格"
 STEP_YAHOO_PRICE = "⑤ Yahoo 販売価格"
 STEP_YAHOO_DELIVERY = "⑥ Yahoo 配送グループ"
+STEP_OPEN_ORDERS = "⑦ もらっている注文の発送方法"
 
 
 def _ne_batch(step, rows, results, failed, key, on_step):
@@ -198,7 +200,50 @@ def execute(tasks, on_step=None):
     run_step(STEP_YAHOO_DELIVERY, "yahoo_delivery", y_dv if y_dv.get("rows") else {},
              results, failed, lambda: _yahoo_delivery(y_dv, results, failed, on_step))
 
+    orders = tasks.get("open_orders") or []
+    run_step(STEP_OPEN_ORDERS, "open_orders", orders, results, failed,
+             lambda: _open_orders(orders, results, failed, on_step))
+
     return results, failed
+
+
+def _open_orders(changes, results, failed, on_step):
+    """もらっている注文（出荷前）の発送方法を、変更後のサイズにそろえる。決まりは open_orders.py が正本。
+    直さなかった注文は「スキップ」で伝票番号と理由を残す（黙って飛ばさない）。"""
+    def add(target, state, message):
+        results.append({"ステップ": STEP_OPEN_ORDERS, "対象": target, "状態": state, "メッセージ": message})
+
+    if failed.get("ne_main"):
+        # 商品マスタが古いままだと、次の受注自動処理で元の便に戻る。マスタと一緒にやり直す
+        add(f"{len(changes)}商品", "失敗", "①が失敗したため、注文は直していません。①と一緒にやり直してください。")
+        failed["open_orders"] = changes
+        return
+    if on_step:
+        on_step("⑦ もらっている注文を確認中…")
+    try:
+        found = oo.find(ne_client.call, changes)
+    except Exception as e:  # noqa: BLE001
+        add(f"{len(changes)}商品", "失敗", str(e))
+        failed["open_orders"] = changes
+        return
+    broken = False
+    for rec in found:
+        p = oo.public(rec)
+        target = f"伝票{p['order_id']}"
+        if rec["action"] == "manual":
+            add(target, "スキップ", f"自動では直していません（{p['reason']}）。今：{p['from']}"
+                + (f"／新しいサイズなら：{p['to']}" if p["to"] else ""))
+        elif rec["action"] == "fix":
+            try:
+                oo.apply_one(ne_client.call, rec)
+                add(target, "成功", f"{p['from']} → {p['to']}")
+            except Exception as e:  # noqa: BLE001
+                add(target, "失敗", str(e))
+                broken = True
+    if broken:
+        failed["open_orders"] = changes      # 済んだ注文は、次は「同じ便」なので二重には直らない
+    if not any(r["action"] != "same" for r in found):
+        add(f"{len(changes)}商品", "成功", "直す注文はありませんでした。")
 
 
 def _yahoo_prices(price_by_code, results, failed, on_step):
