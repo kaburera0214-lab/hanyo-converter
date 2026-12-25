@@ -41,6 +41,7 @@ import datetime
 import io
 import json
 import os
+import re
 import sys
 import time
 import traceback
@@ -2314,9 +2315,66 @@ def probe():
     return 0
 
 
+CHECK_FILE = "ws_check.json"
+CHECK_DAYS = 7
+
+
+def check_targets():
+    """必ず使える前提で NE に渡している項目（1つでも無いと、その処理が丸ごと止まる）。"""
+    from lib.receiving import open_orders as oo
+    return {BASE_EP: sorted(set(BASE_FIELDS) | set(FRESH_FIELDS.split(",")) | set(CONFIRM_FIELDS)
+                            | {"receive_order_consignee_address1"}),
+            ROW_EP: sorted(set(ROW_FIELDS) | set(CONFIRM_ROW_FIELDS) | set(oo.ROW_FIELDS)
+                           | {"receive_order_row_unit_price"})}
+
+
+def check_reason(targets, last, now):
+    """点検が要る理由（要らなければ空）。last は前回合格したときの記録。"""
+    if not last:
+        return "前回の合格の記録が無い"
+    if last.get("targets") != targets:
+        return "使う項目が変わった"
+    if now - datetime.datetime.fromisoformat(last["at"]) >= datetime.timedelta(days=CHECK_DAYS):
+        return "前回の合格から{}日たった".format(CHECK_DAYS)
+    return ""
+
+
+def check():
+    """プログラムを直したとき（push）の自動点検（2026-12-25 ユーザーと決めた形）。
+
+    前は直すたびに probe（NE API 6回）を走らせ、12月は60回＝360回使った。使う項目が変わったのは2回だけで、
+    使えない項目があっても成功で終わっていた。今は、使う項目が変わったときか前回の合格から7日たったときだけ
+    NE に2回聞き、使えない項目があれば失敗で終わる。プログラムが読み込めるかは、毎回ここを通ることで確かめる。"""
+    targets = check_targets()
+    f = drive_master.find_file(CHECK_FILE, _folder())
+    why = check_reason(targets, _read_json(f["id"]) if f else None, _now())
+    if not why:
+        print("[weekend_ship] check: 使う項目は前回の合格から変わっていない（NE API 0回）", flush=True)
+        return 0
+    usage.set_caller("土日祝出荷:probe", oneoff=True)
+    budget, bad = Budget(4), []
+    for ep, fields in targets.items():
+        try:
+            budget.call(ep, {"fields": ",".join(fields), "limit": "1"})
+        except client.NEAuthError:
+            raise
+        except client.NEError as exc:
+            named = [x for x in fields if re.search("(?<![a-z0-9_]){}(?![a-z0-9_])".format(x), str(exc))]
+            if not named:
+                raise          # 通信やNE側の都合。項目の問題と決めつけない
+            bad += named
+    print("[weekend_ship] check: {} / 使えない項目 {} / NE API {}回".format(
+        why, "、".join(bad) or "なし", budget.used), flush=True)
+    if bad:
+        return 1               # 合格を記録しない＝次に直したときも点検する
+    _write_json(CHECK_FILE, {"at": _now().isoformat(timespec="seconds"), "targets": targets})
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(description="土日祝出荷の NE API 担当")
     ap.add_argument("--probe", action="store_true")
+    ap.add_argument("--check", action="store_true", help="使う項目が変わったときだけ点検する（push のとき）")
     ap.add_argument("--serve", action="store_true")
     ap.add_argument("--until", default="11:30")
     ap.add_argument("--force", action="store_true", help="出荷日の一覧に無くても待ち受ける（試験用）")
@@ -2324,6 +2382,8 @@ def main():
     try:
         if args.probe:
             return probe()
+        if args.check:
+            return check()
         if args.serve:
             return serve(args.until, args.force)
         ap.print_help()

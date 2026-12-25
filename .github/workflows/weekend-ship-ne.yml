@@ -12,10 +12,11 @@ on:
   # 時刻指定の起動（毎日 07:40・12:00）は外した（2026-11-19）。土日祝はいつも待ち受ける作りにしたため、
   # 倉庫で「始める」が押されない日にも起動して、指示が来ないまま75分で「PCから指示が来ません」と誤報を出す。
   # 起動は PC が最初の指示を出すときに合図を push する経路（weekend-ship-trigger.yml）だけにする。
-  push:                     # 担当の中身を変えたら probe を1回（項目名・発送方法の一覧をドライブへ）
+  push:                     # 担当の中身を変えたら check（使う項目が変わったとき・7日ぶりのときだけ NE に聞く。使えない項目があれば赤）
     branches: [main]
     paths:
       - batch/weekend_ship_ne.py
+      - lib/receiving/open_orders.py
       - .github/workflows/weekend-ship-ne.yml
   workflow_dispatch:
     inputs:
@@ -75,7 +76,7 @@ jobs:
             if [ "$SCHEDULE" = "40 22 * * *" ]; then UNTIL="11:30"; else UNTIL="18:30"; fi
             python batch/weekend_ship_ne.py --serve --until "$UNTIL"
           elif [ "$EVENT" = "push" ]; then
-            python batch/weekend_ship_ne.py --probe
+            python batch/weekend_ship_ne.py --check
           elif [ "$IN_MODE" = "serve" ]; then
             FORCE=""
             if [ "$IN_FORCE" = "true" ]; then FORCE="--force"; fi
