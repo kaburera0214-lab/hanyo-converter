@@ -25,6 +25,7 @@ from lib.receiving import runner  # noqa: E402
     ([("140", 1)], "福岡県", oo.SAGAWA),
     ([("160", 1)], "愛知県", oo.YAMATO),
     ([("160", 1)], "大阪府", oo.SAGAWA),
+    ([("", 1)], "東京都", oo.YAMATO),
     ([("60", 1)], "沖縄県", oo.YUPACK),
     ([("nekop", 1)], "沖縄県", oo.NEKOPOS),
 ])
@@ -33,7 +34,7 @@ def test_decide(items, pref, want):
 
 
 @pytest.mark.parametrize("items,pref", [
-    ([("180", 1)], "東京都"), ([("", 1)], "東京都"), ([("160", 1)], "")])
+    ([("180", 1)], "東京都"), ([("160", 1)], "")])
 def test_decide_says_unknown(items, pref):
     to, why = oo.decide(items, pref)
     assert to == "" and why
@@ -76,7 +77,7 @@ def test_single_order_is_fixed():
 def test_multi_goods_follow_same_rule():
     assert one([row(), row(code="B1")], {"b1": "nekop"})["action"] == "fix"
     assert one([row(), row(code="B1")], {"b1": "60"})["action"] == "same"     # 宅配の商品が一緒なら宅急便のまま
-    assert one([row(), row(code="B1")], {"b1": ""})["action"] == "manual"
+    assert one([row(), row(code="B1")], {"b1": ""})["action"] == "same"      # 空欄は60と同じ
 
 
 def test_mail_to_parcel_and_blank_old_size():
@@ -90,12 +91,30 @@ def test_cancelled_rows_and_wrapping_are_ignored():
     assert oo.plan_orders([row(cancel_type_id="1")], {}, CH) == []
 
 
-@pytest.mark.parametrize("kw,word", [
-    ({"delivery_id": "17"}, "人が変えた"), ({"delivery_cut_form_note": "2"}, "個口"),
-    ({"gruoping_tag": "[野口出荷]"}, "別の倉庫")])
-def test_not_fixed_automatically(kw, word):
-    r = one([row(**kw)])
-    assert r["action"] == "manual" and word in r["reason"]
+def test_fixed_even_if_current_delivery_differs_from_rule():
+    r = one([row(delivery_id="17")])
+    assert (r["action"], r["to"]) == ("fix", "28")
+
+
+def test_box_count_is_cleared():
+    r = one([row(delivery_id="28", delivery_cut_form_note="2")], ch={"a1": ("nekop", "60")})
+    assert r["action"] == "fix"
+    assert "<receive_order_delivery_cut_form_note></receive_order_delivery_cut_form_note>" in oo.update_xml(r, "メモ")
+    assert "cut_form_note" not in oo.update_xml(one([row()]), "メモ")
+
+
+@pytest.mark.parametrize("tag", ["[野口出荷]", "[RSL出荷]"])
+def test_other_warehouse_is_out_of_scope(tag):
+    assert oo.plan_orders([row(gruoping_tag=tag)], {}, CH) == []
+
+
+def test_prefecture_from_zip_when_address_has_none():
+    big = {"a1": ("60", "160")}
+    r = one([row(consignee_address1="名古屋市中区", consignee_zip_code="460-0001")], ch=big)
+    assert r["to"] == "20" and r["action"] == "same"
+    assert one([row(consignee_address1="千代田区", consignee_zip_code="1000001")], ch=big)["to"] == "17"
+    assert one([row(consignee_address1="那覇市", consignee_zip_code="9000001")], ch=big)["to"] == "30"
+    assert one([row(consignee_address1="どこか", consignee_zip_code="")], ch=big)["action"] == "manual"
 
 
 T = "receive_order_hope_delivery_time_slot_id"
@@ -151,7 +170,7 @@ def test_no_call_when_delivery_cannot_change():
 
 
 def test_runner_fixes_and_keeps_memo(monkeypatch):
-    ne = FakeNE([row(), row(oid="2", delivery_cut_form_note="2")])
+    ne = FakeNE([row(), row(oid="2"), row(oid="2", code="B1")], goods=[{"goods_id": "B1", "goods_1_item": "180"}])
     monkeypatch.setattr(runner.ne_client, "call", ne)
     results, failed = runner.execute({"open_orders": [{"code": "A1", "old": "60", "new": "nekop"}]})
     assert failed == {}

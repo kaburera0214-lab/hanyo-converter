@@ -12,15 +12,17 @@
   沖縄あてはゆうパック、100以下はヤマト、120・140・160 は届け先の地域ごとに送料マスタ（NOTIQ Entry）で安いほう、同額なら佐川
 送料マスタの運賃が変わったら SAGAWA_REGIONS を見直す（運賃そのものは公開リポジトリなので書かない）。
 
-直さないもの（理由をつけて「スキップ」で返し、画面に伝票番号を出す）：
-今の発送方法が旧サイズの決まりと違う＝人が変えた可能性／個口数が入っている／別の倉庫から出る／
-サイズや届け先の地域が分からない商品・180サイズ以上
-（代引き・営業所止め・クール便は扱っていないので見ない。2026-12-25 ユーザー確認・10月以降の出荷 2,767件でも0件）
-
+止めずに、いちばん確率の高い便に決める（2026-12-25 ユーザー決定。違っていれば「便種・個口の変更」で現場が直せる）：
+今の便が旧サイズの決まりと違っても直す／便を変えるときは1個口にする／サイズが空欄の商品は60と同じ／
+都道府県が住所から読めなければ郵便番号で決める
+直さず画面に伝票番号を出すのは、どうしても決められないものだけ：新しい会社に無い時間帯（ヤマトの12〜14時）、
+180サイズ以上（直送なので入荷登録は通らない）、住所からも郵便番号からも都道府県が分からない120サイズ以上
+別の倉庫（楽天RSL・野口）から出る注文は、パピーから出さないので対象外
 call(endpoint, params) は NE API を1回呼ぶ関数（画面なら lib.ne_api.client.call、バッチなら budget.call）。
 """
 import datetime
 import re
+from pathlib import Path
 from xml.sax.saxutils import escape
 
 ROW_EP = "api_v1_receiveorder_row/search"
@@ -74,6 +76,7 @@ ROW_FIELDS = ["receive_order_row_receive_order_id", "receive_order_row_no", "rec
               "receive_order_order_status_id", "receive_order_cancel_type_id", "receive_order_last_modified_date",
               "receive_order_delivery_id", "receive_order_delivery_cut_form_note", "receive_order_gruoping_tag",
               "receive_order_worker_text", "receive_order_consignee_address1",
+              "receive_order_consignee_zip_code",
               "receive_order_hope_delivery_time_slot_id", "receive_order_delivery_method_id",
               "receive_order_seal1_id", "receive_order_seal2_id", "receive_order_seal3_id", "receive_order_seal4_id"]
 OPEN_STATUS = "1,2,20"          # 送り状を出す前だけ。受発注は入荷の前に送り状を出さない（2026-12-25 ユーザー確認）
@@ -104,16 +107,25 @@ def needs_check(old, new):
     return size_class(old) != size_class(new)
 
 
-def pref_of(address):
+# 郵便番号 → 都道府県（日本郵便のデータ。並んだ番号が同じ都道府県の区間。「?」は2つにまたがる番号）
+_ZIP = [tuple(x.split("\t")) for x in Path(__file__).with_name("zip_pref.tsv").read_text(encoding="utf-8").splitlines()
+        if x and not x.startswith("#")]
+
+
+def pref_of(address, zipcode=""):
     m = _PREF_RE.match(_s(address))
-    return m.group(1) if m else ""
+    if m:
+        return m.group(1)
+    z = re.sub(r"\D", "", _s(zipcode))
+    hit = [p for a, b, p in _ZIP if a <= z <= b] if len(z) == 7 else []
+    return hit[0] if hit and hit[0] != "?" else ""
 
 
 def decide(items, pref):
     """今注文が入ったら付く発送方法。items: [(項目1, 個数)]。返り値 (発送方法ID, 決められない理由)。"""
     if not items:
         return "", "商品がありません"
-    sizes = [_s(s).lower() for s, _ in items]
+    sizes = [_s(s).lower() or "60" for s, _ in items]      # 空欄はAWSも宅急便にしている
     if all(MAIL_RE.match(s) for s in sizes):
         single = len(items) == 1 and int(items[0][1]) == 1
         return (YUPACKET if single and sizes[0].startswith("yuup") else NEKOPOS), ""
@@ -122,7 +134,7 @@ def decide(items, pref):
         if MAIL_RE.match(s):
             continue
         if not s.isdigit() or int(s) not in KNOWN_SIZES:
-            return "", "サイズが「{}」の商品がある".format(s or "空欄")
+            return "", "サイズが「{}」の商品がある".format(s)
         boxes.append(int(s))
     if pref == "沖縄県":
         return YUPACK, ""        # 沖縄あての宅配便はゆうパック（2026-12-25 ユーザー確認）
@@ -135,16 +147,9 @@ def decide(items, pref):
     return (SAGAWA if area in SAGAWA_REGIONS[big] else YAMATO), ""
 
 
-def _blocked(o, to):
-    """自動で直さない理由（無ければ空）。"""
+def _other_warehouse(o):
     tag = _s(o.get("receive_order_gruoping_tag"))
-    if "RSL" in tag or "野口出荷" in tag:
-        return "別の倉庫から出る注文"
-    if _s(o.get("receive_order_delivery_cut_form_note")):
-        return "個口数が入っている"          # サイズが変わると個口も変わるので、人が決める
-    if linked_fields(o, to).get("receive_order_hope_delivery_time_slot_id") == "":
-        return "新しい会社に無い時間帯の指定がある"     # 指定を黙って消さない
-    return ""
+    return "RSL" in tag or "野口出荷" in tag
 
 
 def linked_fields(o, to):
@@ -157,6 +162,8 @@ def linked_fields(o, to):
     f = {"receive_order_delivery_id": to, "receive_order_invoice_id": INVOICE_OF[to]}
     seals = [_s(o.get(k)) for k in SEALS]
     f.update({k: "" for k, v in zip(SEALS, seals) if v})
+    if _s(o.get("receive_order_delivery_cut_form_note")):
+        f["receive_order_delivery_cut_form_note"] = ""       # 個口数。残すと送り状が枚数分出る
     if _s(o.get("receive_order_delivery_method_id")):
         f["receive_order_delivery_method_id"] = ""
     if to in (NEKOPOS, YUPACKET):
@@ -189,11 +196,11 @@ def plan_orders(rows, sizes, changes):
         codes = [_s(r["receive_order_row_goods_id"]).lower() for r in lines]
         if not any(c in changes for c in codes):
             continue
+        if _other_warehouse(lines[0]):
+            continue
         o, qty = lines[0], [int(float(r.get("receive_order_row_quantity") or 0)) for r in lines]
-        pref = pref_of(o.get("receive_order_consignee_address1"))
+        pref = pref_of(o.get("receive_order_consignee_address1"), o.get("receive_order_consignee_zip_code"))
         new = [(changes[c][1] if c in changes else sizes.get(c, ""), q) for c, q in zip(codes, qty)]
-        # 旧サイズの空欄は、AWSが宅急便にしている（60 と同じ扱い）
-        old = [((changes[c][0] or "60") if c in changes else sizes.get(c, ""), q) for c, q in zip(codes, qty)]
         frm = _s(o.get("receive_order_delivery_id"))
         to, why = decide(new, pref)
         rec = {"order_id": oid, "from": frm, "to": to, "reason": why, "row": o, "action": "manual"}
@@ -203,13 +210,10 @@ def plan_orders(rows, sizes, changes):
             continue
         if not to:
             continue
-        before, _ = decide(old, pref)
-        if before != frm:
-            rec["reason"] = "今の発送方法が決まりと違う（人が変えた可能性）"
+        if linked_fields(o, to).get("receive_order_hope_delivery_time_slot_id") == "":
+            rec["reason"] = "新しい会社に無い時間帯の指定がある"       # お客様の指定を黙って消さない
             continue
-        rec["reason"] = _blocked(o, to)
-        if not rec["reason"]:
-            rec["action"] = "fix"
+        rec["action"] = "fix"
     return out
 
 
