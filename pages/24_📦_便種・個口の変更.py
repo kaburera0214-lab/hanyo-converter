@@ -31,7 +31,7 @@ require_role("receiving")
 
 from streamlit_autorefresh import st_autorefresh  # noqa: E402
 
-from lib import master_store, scan_code            # noqa: E402
+from lib import master_store, scan_code, sure_button  # noqa: E402
 from lib.invoice import drive_master               # noqa: E402
 
 JST = datetime.timezone(datetime.timedelta(hours=9))
@@ -124,6 +124,12 @@ if st.query_params.get("view") == "history":
 st.caption("送り状を出したあとでも使えます。古い送り状の削除と、新しい送り状の発行・印刷までツールが行います。")
 st.markdown("[📜 履歴を見る](?view=history)")
 
+# 送った依頼は memo に置いてから session_state へ移す（自動の読み直しで消えない。理由は lib/sure_button.py）
+memo = sure_button.memo()
+if memo.get("chg"):
+    st.session_state["chg_req"] = memo["chg"]["req"]
+    st.session_state["chg_ran"] = memo["chg"]["ran"]
+    memo.pop("chg")
 req = st.session_state.get("chg_req")
 if req:
     st_autorefresh(interval=6000, key="chg_refresh")
@@ -179,18 +185,16 @@ c1, c2 = st.columns(2)
 menu = TE_CHOICES if te else CHOICES
 dv = c1.selectbox("配送会社・便", list(menu), format_func=menu.get, disabled=not kind)
 boxes = c2.selectbox("個口", list(range(1, 11)), disabled=not kind)
-go = st.button("実行" if te else "確かめる", type="primary", use_container_width=True, disabled=not kind)
+go = sure_button.button(memo, "実行" if te else "確かめる", "chg_go_te" if te else "chg_go", type="primary",
+                        use_container_width=True, disabled=not kind)
 if go and te:
     req = {"req_id": uuid.uuid4().hex[:12], "order_id": oid, "delivery_id": dv, "boxes": int(boxes), "te": True}
-    send("te_run", req)
-    st.session_state["chg_req"] = dict(req, sent_ts=time.time())
-    st.session_state["chg_ran"] = req["req_id"]
+    sure_button.sent(memo, lambda: send("te_run", req), chg={"req": dict(req, sent_ts=time.time()), "ran": req["req_id"]})
     st.rerun()
 elif go:
     req = {"req_id": uuid.uuid4().hex[:12], "order_id": oid, "delivery_id": dv, "boxes": int(boxes)}
-    send("check", req)
-    st.session_state["chg_req"] = dict(req, sent_ts=time.time())   # 担当が起き直す前の依頼かを見分ける
-    st.session_state.pop("chg_ran", None)
+    # sent_ts は、担当が起き直す前の依頼かを見分けるため
+    sure_button.sent(memo, lambda: send("check", req), chg={"req": dict(req, sent_ts=time.time()), "ran": None})
     st.rerun()
 
 if req and req.get("te") and not restarted:
@@ -241,10 +245,11 @@ elif req and not restarted:
                 ok_warn = st.checkbox("上の注意を確かめました（入れ方を確認した）", key="chg_ack_" + req["req_id"])
             if st.session_state.get("chg_ran") == req["req_id"]:
                 st.info("実行しています…")
-            elif st.button("実行", type="primary", use_container_width=True, disabled=not ok_warn):
-                send("run", dict({k: v for k, v in req.items() if k != "sent_ts"}, warn_ack=bool(r.get("warn"))))
-                st.session_state["chg_ran"] = req["req_id"]
-                st.session_state["chg_req"] = dict(req, sent_ts=time.time())
+            elif sure_button.button(memo, "実行", "chg_run_" + req["req_id"], type="primary",
+                                    use_container_width=True, disabled=not ok_warn):
+                body = dict({k: v for k, v in req.items() if k != "sent_ts"}, warn_ack=bool(r.get("warn")))
+                sure_button.sent(memo, lambda: send("run", body),
+                                 chg={"req": dict(req, sent_ts=time.time()), "ran": req["req_id"]})
                 st.rerun()
         elif r.get("status") == "running":
             st.info("実行しています（NEの修正 → B2の削除 → 発行・印刷）…")

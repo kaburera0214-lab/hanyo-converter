@@ -30,7 +30,7 @@ require_role("receiving")          # 入荷登録と同じ（倉庫スタッフ�
 
 from streamlit_autorefresh import st_autorefresh  # noqa: E402
 
-from lib import master_store                       # noqa: E402
+from lib import master_store, sure_button          # noqa: E402
 from lib.invoice import drive_master               # noqa: E402
 
 JST = datetime.timezone(datetime.timedelta(hours=9))
@@ -113,16 +113,15 @@ def air_checks(s):
                 st.caption(note)
                 continue
             key = "air_{}_{}".format(s.get("run_id", ""), x.get("id"))
-            if x.get("answered") or st.session_state.get(key):
+            if x.get("answered") or memo.get(key):
                 st.info("受け付けました。倉庫のPCが処理しています…（1分ほどかかります）")
                 continue
             for col, (label, ans, kind) in zip(st.columns(3), (
                     ("入っていない → 出す", "ok", "primary"),
                     ("入っている → 船・トラックで出す", "li", "secondary"),
                     ("分からない → 船・トラックで出す", "unknown", "secondary"))):
-                if col.button(label, key=key + "_" + ans, type=kind, use_container_width=True):
-                    send(day, "air", s.get("step", ""), {"order": x.get("id"), "answer": ans})
-                    st.session_state[key] = True
+                if sure_button.button(memo, label, key + "_" + ans, where=col, type=kind, use_container_width=True):
+                    sure_button.sent(memo, lambda: send(day, "air", s.get("step", ""), {"order": x.get("id"), "answer": ans}), **{key: True})
                     st.rerun()
 
 
@@ -149,14 +148,13 @@ def wrap_checks(s):
                 st.caption("{}：{}".format(x.get("answer_label", ""), WRAP_STATE.get(x.get("state"), "")))
                 continue
             key = "wrap_{}_{}".format(s.get("run_id", ""), x.get("id"))
-            if x.get("answered") or st.session_state.get(key):
+            if x.get("answered") or memo.get(key):
                 st.info("受け付けました（{}）。倉庫のPCが商品マスタに書いています…".format(x.get("answer_label", "")))
                 continue
             for col, (label, ans) in zip(st.columns(5), (("袋S", "S"), ("袋M", "M"), ("袋L", "L"),
                                                         ("包めない", "NG"), ("分からない", "unknown"))):
-                if col.button(label, key=key + "_" + ans, use_container_width=True):
-                    send(day, "wrap", s.get("step", ""), {"goods": x.get("id"), "answer": ans})
-                    st.session_state[key] = True
+                if sure_button.button(memo, label, key + "_" + ans, where=col, use_container_width=True):
+                    sure_button.sent(memo, lambda: send(day, "wrap", s.get("step", ""), {"goods": x.get("id"), "answer": ans}), **{key: True})
                     st.rerun()
 
 
@@ -177,14 +175,13 @@ def pay_checks(s):
                 st.caption(x.get("text", ""))
                 continue
             key = "pay_{}_{}".format(s.get("run_id", ""), x.get("id"))
-            if st.session_state.get(key):
+            if memo.get(key):
                 st.info("受け付けました。このあとはツールが進めます（数分かかることがあります）")
                 continue
             for col, (label, ans, kind) in zip(st.columns(2), (("入金を確認できた → 出す", "paid", "primary"),
                                                               ("今日は出さない", "skip", "secondary"))):
-                if col.button(label, key=key + "_" + ans, type=kind, use_container_width=True):
-                    send(day, "pay", s.get("step", ""), {"order": x.get("id"), "answer": ans})
-                    st.session_state[key] = True
+                if sure_button.button(memo, label, key + "_" + ans, where=col, type=kind, use_container_width=True):
+                    sure_button.sent(memo, lambda: send(day, "pay", s.get("step", ""), {"order": x.get("id"), "answer": ans}), **{key: True})
                     st.rerun()
 
 
@@ -205,7 +202,7 @@ def pickup_panel(s):
                     t.get("宅配便", 0), t.get("メール便", 0)))
             return
         key = "pickup_{}".format(s.get("run_id", ""))
-        if st.session_state.get(key):
+        if memo.get(key):
             st.info("受け付けました。倉庫のPCがヤマトに頼んでいます…（1分ほどかかります）")
             return
         auto = str(pk.get("auto") or "").lstrip("0")
@@ -243,18 +240,19 @@ def pickup_panel(s):
         too_long = len(text.encode("cp932", errors="replace")) > int(pk.get("comment_max_bytes") or 200)
         if too_long:
             st.error("ヤマトに伝えたいことが長すぎます（全角100文字まで）。短くしてください。")
-        if st.button("この内容でヤマトに頼む", type="primary", use_container_width=True, key=key + "_go",
+        if sure_button.button(memo, "この内容でヤマトに頼む", key + "_go", type="primary", use_container_width=True,
                      disabled=too_long):
-            send(day, "pickup", s.get("step", ""), {"time": chosen, "comment": extra})
-            st.session_state[key] = True
+            sure_button.sent(memo, lambda: send(day, "pickup", s.get("step", ""), {"time": chosen, "comment": extra}), **{key: True})
             st.rerun()
 
 
+# 押したこと・送ったことの覚え書き（自動の読み直しで消えない。理由は lib/sure_button.py）
+memo = sure_button.memo()
 day = _today().isoformat()
 s, err = read_state(day)
 # ヤマトの集荷の時刻を選んでいる間は、読み直しを60秒おきにする（書いている途中のコメントが消えないように）
 _picking = bool(s and (s.get("pickup") or {}).get("state") == "ask"
-                and not st.session_state.get("pickup_{}".format(s.get("run_id", ""))))
+                and not memo.get("pickup_{}".format(s.get("run_id", ""))))
 st_autorefresh(interval=60000 if _picking else 8000, key="ws_refresh")
 
 st.title("🚚 土日祝出荷")
@@ -323,14 +321,13 @@ with box:
         # 「押した」は、この回（run_id）のこの手順ごとに覚える（やり直しの回で押せなくならないように）
         pressed_key = "pressed_{}_{}".format(s.get("run_id", ""), s.get("step", ""))
         if stale:
-            st.session_state.pop(pressed_key, None)
+            memo.pop(pressed_key, None)
         if s.get("button"):
-            if st.session_state.get(pressed_key):
+            if memo.get(pressed_key):
                 st.info("確かめています…（数十秒かかることがあります）")
-            elif st.button(s["button"], type="primary", use_container_width=True, key="btn_" + s["step"],
+            elif sure_button.button(memo, s["button"], "btn_" + s["step"], type="primary", use_container_width=True,
                            disabled=not all_checked):
-                send(day, "press", s["step"])
-                st.session_state[pressed_key] = True
+                sure_button.sent(memo, lambda: send(day, "press", s["step"]), **{pressed_key: True})
                 st.rerun()
             if not all_checked:
                 st.caption("上の手順に全部チェックを付けると押せます。")
