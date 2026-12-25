@@ -33,7 +33,7 @@ PC → ここ（指示・出荷日の一覧）: 共通の置き場（Supabase sh
 
 実行:
     python batch/weekend_ship_ne.py --probe            # 使う項目があるか・発送方法の一覧（API 3〜4回）
-    python batch/weekend_ship_ne.py --serve --until auto   # auto = 5時間40分後（21時まで）
+    python batch/weekend_ship_ne.py --serve --until auto   # auto = 5時間40分後
 """
 import argparse
 import csv
@@ -2166,9 +2166,8 @@ def serve(until_hhmm, force=False):
     if not force and not is_ship_day(today):
         print("[weekend_ship] {} は出荷日の一覧にありません。待ち受けずに終わります。".format(today), flush=True)
         return 0
-    if until_hhmm == "auto":   # ジョブの上限6時間の手前まで。21時を越えない
-        end = min(_now() + datetime.timedelta(hours=5, minutes=40),
-                  _now().replace(hour=21, minute=0, second=0, microsecond=0))
+    if until_hhmm == "auto":   # ジョブの上限6時間の手前まで。時刻では閉めない（2026-12-25。指示が来なければ数分で席を空ける）
+        end = _now() + datetime.timedelta(hours=5, minutes=40)
     else:
         hh, mm = (int(x) for x in until_hhmm.split(":"))
         end = _now().replace(hour=hh, minute=mm, second=0, microsecond=0)

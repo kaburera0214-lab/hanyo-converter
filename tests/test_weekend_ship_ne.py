@@ -90,3 +90,16 @@ def test_address_only_inside_banchi():
         assert "consignee_address1" in w.update_xml({"receive_order_consignee_address1": "x"})
     finally:
         w._ALLOW_NOW.clear()
+
+
+def test_serve_has_no_closing_time(monkeypatch):
+    # 夜でも待ち受ける（2026-12-25 21時の終わりを外した）。終わるのは5時間40分後か、指示が来ないとき
+    import datetime as dt
+    alive = []
+    monkeypatch.setattr(w, "_now", lambda: dt.datetime(2026, 12, 25, 22, 0, tzinfo=w.JST))
+    monkeypatch.setattr(w, "_write_json", lambda name, data: alive.append(data))
+    monkeypatch.setattr(w, "pending_jobs", lambda: [{"id": "x", "kind": "exit"}])
+    monkeypatch.setattr(w, "run_job", lambda job: True)
+    assert w.serve("auto", force=True) == 0
+    assert alive[0]["until"].startswith("2026-12-26T03:40")
+    assert alive[-1]["handled"] == 1
