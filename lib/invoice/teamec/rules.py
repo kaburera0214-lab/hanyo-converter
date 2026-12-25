@@ -347,17 +347,45 @@ def check_result(result: dict, year: int, month: int) -> dict:
 
 
 def result_lines(result: dict, ver=None) -> list[dict]:
-    """照合結果から、出荷作業料・ピース入庫（第1層）と資材費・送料（実費）の明細を作る。"""
+    """照合結果から、出荷作業料・入庫（第1層）と資材費・送料（実費）の明細を作る。"""
     sizes = "・".join(f"{s}×{n:,}" for s, n in result["出荷作業料_サイズ別"].items() if n)
     mats = "・".join(f"{r['サイズ']} {r['個口数']:,}個口×{r['単価']}" for r in result["資材費_サイズ別"])
     lines = [line("出荷作業料", result["出荷作業料"], 1, "第1層", "式", f"商品サイズ別PCS：{sizes}（Eシス注文明細）"),
              line("資材費", result["資材費"], 1, "実費", "式", f"個口：{mats}（ヤマト実サイズ）"),
              line("送料", result["送料合計"], 1, "実費", "式", "ヤマト運賃情報（税別）×B2発行済TE")]
-    pieces = result.get("入庫_ピース数")
-    if pieces:
-        lines.append(line("入庫：ピース納品", price("入庫：ピース納品", ver=ver), pieces, "第1層", "pcs",
-                          "Eシス入庫履歴（ケース区分の記載なし）"))
+    for name, (key, unit, detail) in INBOUND.items():
+        if result.get(key):
+            lines.append(line(name, price(name, ver=ver), result[key], "第1層", unit, detail))
     return lines
+
+
+# 入庫の区分は、Eシスの発注書の商品ごとの「発注備考」（40ケース・2パレット）から照合側が決める（2026-12-26入庫分〜）。
+# 書いていないものはピース。品目名 → (照合結果の項目, 単位, 内容)
+INBOUND = {
+    "入庫：パレット納品": ("入庫_パレット数", "PL", "Eシス発注書の発注備考の記載どおり"),
+    "入庫：ケース納品": ("入庫_ケース数", "箱", "Eシス発注書の発注備考の記載どおり"),
+    "入庫：ピース納品": ("入庫_ピース数", "pcs", "Eシス入庫履歴（ケース・パレットの記載なし）"),
+}
+
+
+def inbound_conflict(event_rows, result) -> str:
+    """自動で計上している入庫の区分を、手入力でも足していたら（二重計上）その名前を返す。"""
+    for name, (key, _, _) in INBOUND.items():
+        if result.get(key) and any(str(r.get("作業", "")).strip() == name for r in event_rows):
+            return name
+    return ""
+
+
+def inbound_rows(result, ver=None) -> list[dict]:
+    """内訳Excelの「入庫」シート。区分ごとの単価 × 計上数（ピースは個数、ケースは箱数、パレットは枚数）。"""
+    out = []
+    for r in result.get("入庫", []):
+        kind = r.get("区分", "ピース")
+        n, unit = r.get("計上数", r["数量"]), int(price(f"入庫：{kind}納品", ver=ver))
+        out.append({"表示用コード": r.get("表示用コード", ""), "金額": n * unit, "単価": unit, "計上数": n, "区分": kind,
+                    "商品の数量": r["数量"], "入庫日": r.get("入庫日", ""), "仕入先": r.get("仕入先", ""),
+                    "伝票番号": r.get("伝票番号", "")})
+    return out
 
 
 def storage_summary(count_rows, year, month) -> list[dict]:
@@ -769,10 +797,7 @@ def breakdown_sheets(items, result, active_days, counts, irregular_work, request
                                         for r in return_rows if _on(r) and r.get("計上する送料") not in ("", None)
                                         and not pd_isna(r.get("計上する送料")) and int(r["計上する送料"])], "金額"))
     sheets.append(("控除", [{"理由": n, "金額": -int(v)} for n, v in deductions], "金額"))
-    piece = int(price("入庫：ピース納品", ver=ver))
-    sheets.append(("入庫", [{"表示用コード": r.get("表示用コード", ""), "金額": r["数量"] * piece, "単価": piece, "数量": r["数量"],
-                             "入庫日": r.get("入庫日", ""), "仕入先": r.get("仕入先", ""), "伝票番号": r.get("伝票番号", "")}
-                            for r in result.get("入庫", [])], "金額"))
+    sheets.append(("入庫", inbound_rows(result, ver), "金額"))
     return [(name, rows, col) for name, rows, col in sheets if rows]
 
 

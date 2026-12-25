@@ -1,7 +1,7 @@
 """TeamEC新体系（Team-EC 2026年9月作業分〜）の画面。外部書込み・MF請求書発行は行わない。
 
 上から順に確認する縦長の画面。各段は「確認済み」にすると1行の要約にたためる（タブは見落としやすいため）。
-・出荷作業料・資材費・送料・出荷稼働日・FBA・ピース入庫：Eシス・B2・ヤマトの照合結果（teamec-billing-fetch）
+・出荷作業料・資材費・送料・出荷稼働日・FBA・入庫：Eシス・B2・ヤマトの照合結果（teamec-billing-fetch）
 ・随時連絡・返品（着払い送料）・配送変更・新商品 初期設定：共有シートとEシスの棚番の記録から行を入れ、人が確認して直す
 ・依頼台帳：その月の依頼を「たたき台」で並べ、計上するものに数量・単価を入れてもらう
 ・保管・汎用作業：既存の保管カウント／イレギュラー作業ページのNotion記録（ここで再入力させない）
@@ -539,7 +539,8 @@ def render(year, month, client, db_ids=None, notion_ready=False):
 
         st.markdown("##### そのほかの作業 ｜ 手で足すもの（車両受入・追加便など）")
         st.caption("作業は単価つきで選びます。事前通知（14日前まで）や時間帯外の到着で単価が変わる作業は、選択肢を分けています。"
-                   "ピース入庫はEシス入庫履歴から自動計上するため、ここには入れないでください。")
+                   "Eシスに入庫した分（パレット・ケース・ピース）は自動で計上するため、ここには入れないでください。"
+                   "箱数や枚数が違うときは、Eシスの発注書の商品ごとの「発注備考」（例：40ケース）を直してから、最新に取り直します。")
         events_base = _editor_base(prefix + "events", manual_rows)
         events_df = pd.DataFrame(events_base, columns=columns) if events_base else pd.DataFrame(
             {c: pd.Series(dtype="float64" if c == "数量" else "str") for c in columns})
@@ -690,8 +691,9 @@ def render(year, month, client, db_ids=None, notion_ready=False):
             raise ValueError("出荷実績（照合結果）を読めていないため、金額を出しません")
         if counts is None or irregular_work is None:
             raise ValueError("保管カウント・イレギュラー作業を読めていないため、金額を出しません")
-        if any(str(r.get("作業", "")).strip() == "入庫：ピース納品" for r in event_rows) and result.get("入庫_ピース数"):
-            raise ValueError("ピース入庫はEシス入庫履歴から自動計上しています。依頼ごとの作業から外してください")
+        if R.inbound_conflict(event_rows, result):
+            raise ValueError(f"「{R.inbound_conflict(event_rows, result)}」はEシスから自動で計上しています。"
+                             "依頼ごとの作業から外してください")
         lines = R.daily_lines(year, month, active)
         lines += R.result_lines(result, ver)
         lines += R.storage_lines(counts, year, month)

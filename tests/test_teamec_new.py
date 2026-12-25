@@ -686,3 +686,32 @@ def test_shipping_change_table_shows_where_it_came_from():
 def test_change_history_link_opens_team_ec_history_of_the_month():
     url = R.change_history_url("2026-11")
     assert url.startswith("/便種・個口の変更?") and "view=history" in url and "month=2026-11" in url and "kind=Team+EC" in url
+
+
+# ---- 入庫の区分（Eシスの発注備考「40ケース」「2パレット」。2026-12-26 入庫分〜）----
+def _inbound_result():
+    rows = [{"表示用コード": "z1", "数量": 1280, "区分": "ケース", "計上数": 40, "入庫日": "2026-12-28"},
+            {"表示用コード": "z2", "数量": 960, "区分": "パレット", "計上数": 2, "入庫日": "2026-12-28"},
+            {"表示用コード": "z3", "数量": 10, "区分": "ピース", "計上数": 10, "入庫日": "2026-12-02"}]
+    return dict(SAMPLE_RESULT, 入庫=rows, 入庫_ピース数=10, 入庫_ケース数=40, 入庫_パレット数=2)
+
+
+def test_inbound_is_billed_by_kind_and_breakdown_matches():
+    result = _inbound_result()
+    lines = [(x["品名"], x["単位"], x["金額"]) for x in R.result_lines(result, VER) if x["品名"].startswith("入庫")]
+    assert lines == [("入庫：パレット納品", "PL", 1000), ("入庫：ケース納品", "箱", 3200), ("入庫：ピース納品", "pcs", 400)]
+    assert all(x["区分"] == "第1層" for x in R.result_lines(result, VER) if x["品名"].startswith("入庫"))
+    assert sum(r["金額"] for r in R.inbound_rows(result, VER)) == 4600
+
+
+def test_inbound_of_results_before_kinds_stays_all_pieces():
+    old = dict(SAMPLE_RESULT, 入庫=[{"表示用コード": "z3", "数量": 10}])
+    assert R.inbound_rows(old, VER)[0]["金額"] == 400
+    assert [x["金額"] for x in R.result_lines(old, VER) if x["品名"].startswith("入庫")] == [400]
+
+
+def test_inbound_kind_cannot_be_counted_twice():
+    result = _inbound_result()
+    assert R.inbound_conflict([{"作業": "入庫：ケース納品"}], result) == "入庫：ケース納品"
+    assert R.inbound_conflict([{"作業": "入庫：ケース納品"}], SAMPLE_RESULT) == ""   # 自動の分が無ければ手入力できる
+    assert R.inbound_conflict([{"作業": "車両受入費"}], result) == ""
