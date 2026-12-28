@@ -162,6 +162,9 @@ def _chat_box(result, target_ym):
         st.caption("この照合結果は、Chatworkだけで来た依頼の確認に対応する前のものです（「最新に取り直す」で対応します）。")
         return
     cands, own = chat.get("候補", []), chat.get("パピー側", [])
+    own_text = f"{len(own)}件" if "パピー側" in chat else "未確認"   # 対応前の照合結果を0件と見せない
+    if own_text == "未確認":
+        st.caption("この照合結果は、パピー側から動いた作業を拾う前のものです（「最新に取り直す」で対応します）。")
     if chat.get("欠け"):
         st.warning(chat["欠け"])
     if not cands and not own:
@@ -170,7 +173,7 @@ def _chat_box(result, target_ym):
     key = _chat_ack_key(result, target_ym)
     acked = bool(st.session_state.get(key))
     with st.expander(f"{'✅' if acked else '⚠'} Chatworkで見つけた請求もれの候補 {len(cands) + len(own)}件"
-                     f"（先方からの依頼 {len(cands)}件・パピー側から動いた作業 {len(own)}件）",
+                     f"（先方からの依頼 {len(cands)}件・パピー側から動いた作業 {own_text}）",
                      expanded=not acked):
         if cands:
             st.markdown("**先方からの依頼（依頼台帳への記入漏れの確認）**")

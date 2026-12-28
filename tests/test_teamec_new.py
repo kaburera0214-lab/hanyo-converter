@@ -602,6 +602,18 @@ def test_chat_box_shows_both_kinds():
     assert "先方からの依頼 1件・パピー側から動いた作業 1件" in at.expander[0].label and len(at.checkbox) == 1
 
 
+def test_old_result_shows_own_work_as_unknown_not_zero():
+    from streamlit.testing.v1 import AppTest
+
+    def page():
+        from lib.invoice.teamec import ui
+        c = [{"日時": "2026-09-14 12:26", "発言者": "A", "内容": "先方の文", "メッセージ": "https://example.com/a"}]
+        ui._chat_box({"チャット依頼候補": {"候補": c, "欠け": ""}}, "2026-09")
+
+    at = AppTest.from_function(page).run()
+    assert not at.exception and "パピー側から動いた作業 未確認" in at.expander[0].label
+
+
 def test_refetched_result_keeps_human_edits_on_the_same_rows():
     old = R.sheet_tables(RESULT_WITH_LEDGER, VER)
     old["返品"][1].update(計上する送料=1727, 送料確認=True)
