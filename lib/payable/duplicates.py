@@ -1,17 +1,24 @@
 # -*- coding: utf-8 -*-
 """
-同じ月に、1つの取引先へ2枚以上の請求書が結びついていないかを調べる。
+請求書取込が「確定」しているかの判定。
+
+請求書取込＝支払うべき請求書を確定させる工程、突合＝確定した請求書の金額を合わせる工程。
+確定していない請求書を突合しても意味が無いので、確定するまで後ろの工程には入れない
+（2026-12-28 ユーザー決定）。解決する場所も取込だけにし、後ろの工程では直させない。
+
+確定の条件：支払う請求書すべてについて
+  1. どの取引先の請求書か分かる（社名が読めている）
+  2. 1つの取引先に1枚だけ結びついている（2枚以上が正しいなら人がそう確定させている）
 
 2026-12-28: 明細PDF（会社名なし→ `<UNKNOWN>`）と、社名を読み違えた写しが、別名を通して
 本体の請求書と同じ取引先に結びついた。突合は1枚ずつ発注額と比べるため両方『一致』になり、
-振込CSVに同じ支払いが2行出た。画面の重複警告は読み取った社名どうしで比べていたので出なかった。
-→ 判定は必ず**マスタで引いた後の取引先**で行う。取込・突合・振込CSVの3か所が同じ判定を使う。
+振込CSVに同じ支払いが2行出た。当時の重複警告は読み取った社名どうしで比べていたので出なかった。
+→ 判定は必ず**マスタで引いた後の取引先**で行う。
 
 本当に2枚とも払う月は『複数請求OK』を付ける。その場合だけ合算して1つの支払いとして扱う。
 """
 from . import matching
 
-STATE = "重複"                      # 突合状態に入れる値
 OK_FIELD = "複数請求OK"
 _NOT_COUNTED = ("対象外", "口座振替")
 
@@ -48,6 +55,15 @@ def is_approved(recs):
 
 def unresolved(invoices, look):
     return {k: v for k, v in group(invoices, look).items() if not is_approved(v)}
+
+
+def unnamed(invoices):
+    """社名が読めておらず、どの取引先の請求書か決まっていないもの。"""
+    return [i for i in invoices if is_live(i) and not matching.normalize_name(i.get("会社名", ""))]
+
+
+def is_confirmed(invoices, look):
+    return not unresolved(invoices, look) and not unnamed(invoices)
 
 
 def merge_records(records):

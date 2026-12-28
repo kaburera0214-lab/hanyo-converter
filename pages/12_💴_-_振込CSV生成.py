@@ -56,9 +56,7 @@ look = matching.build_master_lookup(master_rows)
 if st.session_state.pop("csv_changed", False):
     st.warning("表示した後に請求書が変わっていたため、読み直しました。内容を確かめて、もう一度押してください。")
 
-# 1つの取引先に2枚以上あるまま進むと二重払い・二重計上になる。下のCSVは3つとも作らせない
-if DUI.render_registered(st, db_ids, D.unresolved(month_invoices, look), "csv"):
-    st.stop()
+DUI.require_confirmed(st, month_invoices, look)  # 請求書取込が確定していなければ進めない
 
 # 確認済請求書をマスタ口座に結合
 records, skipped = [], []

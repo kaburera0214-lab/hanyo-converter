@@ -168,8 +168,8 @@ else:
         st.session_state["payable_reg_ym"] = target_ym
     # 『確認済』(突合確認ページで承認済み)は、この画面ではもう触らないので出さない
     _all_regs = st.session_state["payable_registered"]
-    # 確認済は一覧に出さないが、重複の判定には含める
-    DUI.render_registered(st, db_ids, D.unresolved(_all_regs, look), "reg")
+    # 確認済は一覧に出さないが、確定の判定には含める
+    DUI.render_registered(st, db_ids, _all_regs, look, "reg")
     regs = [r for r in _all_regs if r.get("ステータス") != "確認済"]
     _n_done = len(_all_regs) - len(regs)
     if not regs:
@@ -520,12 +520,16 @@ _save_msg = st.session_state.pop("payable_save_msg", None)
 if _save_msg:
     st.success(_save_msg)
 
-# ── 1つの取引先に2枚以上（登録済みの分も合わせて見る） ──
+# ── 支払う請求書の確定（登録済みの分も合わせて見る）。決まるまで登録させない ──
+_unnamed = D.unnamed(rows_for_save)
+for _r in _unnamed:
+    st.error("⛔ 社名が読めていません。上のファイル欄で会社名を入れるか、請求書の内訳なら"
+             "『このファイルは突合しない』にチェックしてください： " + DUI.label(_r))
 _new_files = {r["ファイルリンク"] for r in rows_for_save}
 _registered = [r for r in (st.session_state.get("payable_registered", [])
                            if target_ym.strip() else [])
                if r.get("ファイルリンク") not in _new_files]  # 同じファイルは上書きされる
-_blocked = False
+_blocked = bool(_unnamed)
 _mark_ok = []  # 登録と同時に『複数請求OK』を付ける登録済みレコード
 for _key, _recs in D.group(rows_for_save + _registered, look).items():
     if all(r.get("id") for r in _recs) or D.is_approved(_recs):
@@ -545,7 +549,7 @@ for _key, _recs in D.group(rows_for_save + _registered, look).items():
         else:
             _blocked = True
 if _blocked:
-    st.error("⛔ 上の重複を解決すると登録できます。")
+    st.error("⛔ 支払う請求書が確定していないため登録できません。上の内容を解決してください。")
 
 if st.button("💾 読取済として登録", type="primary", key="payable_save_btn", disabled=_blocked):
     if not target_ym.strip():
@@ -560,7 +564,7 @@ if st.button("💾 読取済として登録", type="primary", key="payable_save_
     except Exception:  # noqa: BLE001
         existing = {}
     for r in _mark_ok:
-        N.update_invoice_fields(db_ids, r["id"], 複数請求OK=True, 突合状態="未突合")
+        DUI.approve(db_ids, r)
     saved = replaced = protected = 0
     learned = 0
     for r in rows_for_save:

@@ -92,7 +92,6 @@ DB_SCHEMAS = {
             {"name": "マスタ未登録", "color": "yellow"},
             {"name": "対象外", "color": "default"},
             {"name": "口座振替", "color": "blue"},
-            {"name": "重複", "color": "red"},
         ]}},
         # 同じ取引先に2枚以上あるのが正しいと人が確かめた印（lib/payable/duplicates.py）
         "複数請求OK": {"checkbox": {}},
