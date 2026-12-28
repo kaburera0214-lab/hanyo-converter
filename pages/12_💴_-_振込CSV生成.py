@@ -61,6 +61,9 @@ DUI.require_confirmed(st, month_invoices, look)  # 請求書取込が確定し�
 # 確認済請求書をマスタ口座に結合
 records, skipped = [], []
 for inv in confirmed:
+    if inv.get("突合状態") == "対象外":  # 確認済のまま対象外にした分も振り込まない
+        skipped.append((inv["会社名"], "対象外の指定（内訳・重複など）"))
+        continue
     m = look["by_norm"].get(matching.normalize_name(inv["会社名"]))
     amount = int(inv["当月請求額"] or 0)
     if not m:

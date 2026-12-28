@@ -204,3 +204,18 @@ def test_同じファイルの読み直しは重複にしない(run):
     at = run(10, [_inv("1", "取引先ア", ステータス="読取済", ファイルリンク="a.pdf")],
              payable_extracted=[_read("取引先ア", "a.pdf")])
     assert not _btn(at, "payable_save_btn").disabled
+
+
+def test_対象外は確認済のままでも振込に入れない(run):
+    at = run(12, [_inv("1", "取引先ア"), _inv("2", "株式会社ア", 突合状態="対象外")])
+    assert not at.exception, at.exception
+    assert any("合計 1,100 円" in m.value for m in at.markdown)
+    assert any("振込対象：1件" in m.value for m in at.markdown)
+
+
+@pytest.mark.parametrize("name", ["<UNKNOWN>", "", "不明"])
+def test_社名が読めなければ上位モデルで読み直す(monkeypatch, name):
+    from lib.payable import extract as E
+    monkeypatch.setattr(E, "extract_invoice", lambda b, f, model: {
+        "会社名": name if model == E.HAIKU else "取引先ア"})
+    assert E.extract_with_fallback(b"", "a.pdf")["会社名"] == "取引先ア"

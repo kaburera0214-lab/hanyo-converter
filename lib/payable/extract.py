@@ -233,8 +233,9 @@ def extract_invoice(file_bytes, filename, model=HAIKU):
 
 def extract_with_fallback(file_bytes, filename):
     """haikuで試し、エラーや会社名欠落ならsonnetで再試行する。"""
+    from .matching import normalize_name  # 「<UNKNOWN>」なども社名欠落として扱う
     data = extract_invoice(file_bytes, filename, model=HAIKU)
-    if data.get("_error") or not data.get("会社名"):
+    if data.get("_error") or not normalize_name(data.get("会社名")):
         data2 = extract_invoice(file_bytes, filename, model=SONNET)
         if not data2.get("_error"):
             return data2
