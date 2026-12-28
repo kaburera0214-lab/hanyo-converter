@@ -138,40 +138,52 @@ def _refetch_box(target_ym):
 def _chat_ack_key(result, target_ym):
     """チャットの候補を「確認した」チェックの置き場所。候補が変われば（取り直して増えたなど）確認し直す。"""
     import hashlib
-    cands = (R.chat_candidates(result) or {}).get("候補", [])
+    cands = R.chat_to_confirm(result)
     sig = hashlib.sha1("|".join(c.get("メッセージ", c["日時"]) for c in cands).encode("utf-8")).hexdigest()[:10]
     return f"teamec_chat_ack_{target_ym}_{sig}"
 
 
+def _chat_list(cands):
+    rule = "border-top:1px solid rgba(128,128,128,.45);padding:.45rem .2rem"
+    body = ""
+    for c in cands:
+        note = c["発言者"] + (f"・台帳の同じ日の依頼：{c['台帳の同じ日の依頼']}" if c.get("台帳の同じ日の依頼") else "")
+        link = f'　<a href="{html.escape(c["メッセージ"])}" target="_blank">メッセージを開く</a>' if c.get("メッセージ") else ""
+        body += (f'<div style="{rule}"><b>{html.escape(c["日時"][5:])}</b>　{html.escape(c["内容"])}'
+                 f'<br><span style="opacity:.75">{html.escape(note)}</span>{link}</div>')
+    st.markdown(f'<div style="border-bottom:1px solid rgba(128,128,128,.45);margin-bottom:.6rem">{body}</div>',
+                unsafe_allow_html=True)
+
+
 def _chat_box(result, target_ym):
-    """要確認と同じ並びに出す：Chatwork だけで来た依頼の候補（依頼台帳への記入漏れの確認用）。"""
+    """要確認と同じ並びに出す：Chatwork だけで来た依頼の候補（依頼台帳への記入漏れの確認用）と、パピー側から動いた作業の候補。"""
     chat = R.chat_candidates(result)
     if chat is None:
         st.caption("この照合結果は、Chatworkだけで来た依頼の確認に対応する前のものです（「最新に取り直す」で対応します）。")
         return
-    cands = chat.get("候補", [])
+    cands, own = chat.get("候補", []), chat.get("パピー側", [])
     if chat.get("欠け"):
         st.warning(chat["欠け"])
-    if not cands:
-        st.caption(f"Chatworkだけで来た依頼の候補：0件（{target_ym}）")
+    if not cands and not own:
+        st.caption(f"Chatworkで見つけた請求もれの候補：0件（{target_ym}）")
         return
     key = _chat_ack_key(result, target_ym)
     acked = bool(st.session_state.get(key))
-    with st.expander(f"{'✅' if acked else '⚠'} Chatworkだけで来た依頼の候補 {len(cands)}件（依頼台帳への記入漏れの確認）",
+    with st.expander(f"{'✅' if acked else '⚠'} Chatworkで見つけた請求もれの候補 {len(cands) + len(own)}件"
+                     f"（先方からの依頼 {len(cands)}件・パピー側から動いた作業 {len(own)}件）",
                      expanded=not acked):
-        st.caption("Team-EC 様からのメッセージのうち、依頼・作業の言葉を含むものです（言葉の一致で拾うので、依頼でないものも混じります）。"
-                   "本来は依頼台帳に書いてもらうものです。台帳に無い依頼があれば、台帳への記入を依頼するか、"
-                   "「4. 依頼ごとの作業」に足してください。")
-        rule = "border-top:1px solid rgba(128,128,128,.45);padding:.45rem .2rem"
-        body = ""
-        for c in cands:
-            note = c["発言者"] + (f"・台帳の同じ日の依頼：{c['台帳の同じ日の依頼']}" if c.get("台帳の同じ日の依頼") else "")
-            link = f'　<a href="{html.escape(c["メッセージ"])}" target="_blank">メッセージを開く</a>' if c.get("メッセージ") else ""
-            body += (f'<div style="{rule}"><b>{html.escape(c["日時"][5:])}</b>　{html.escape(c["内容"])}'
-                     f'<br><span style="opacity:.75">{html.escape(note)}</span>{link}</div>')
-        st.markdown(f'<div style="border-bottom:1px solid rgba(128,128,128,.45);margin-bottom:.6rem">{body}</div>',
-                    unsafe_allow_html=True)
-        st.checkbox("確認した（台帳への記入漏れが無いこと・漏れは対応したこと）", key=key)
+        if cands:
+            st.markdown("**先方からの依頼（依頼台帳への記入漏れの確認）**")
+            st.caption("Team-EC 様からのメッセージのうち、依頼・作業の言葉を含むものです（言葉の一致で拾うので、依頼でないものも混じります）。"
+                       "本来は依頼台帳に書いてもらうものです。台帳に無い依頼があれば、台帳への記入を依頼するか、"
+                       "「4. 依頼ごとの作業」に足してください。")
+            _chat_list(cands)
+        if own:
+            st.markdown("**パピー側から動いた作業（請求するか選ぶ）**")
+            st.caption("棚卸の報告・原因の調査・不備の連絡など、こちらから切り出した発言です（請求しなくてよいものも混じります）。"
+                       "請求するものだけ「4. 依頼ごとの作業」に足してください。何もしなければ請求には入りません。")
+            _chat_list(own)
+        st.checkbox("確認した（記入漏れと、請求する作業は対応した）", key=key)
 
 
 def _drive_result(target_ym):
@@ -791,8 +803,8 @@ def _issue_section(calc, result, source, client, year, month, prefix, db_ids, no
         return
 
     blockers = []
-    if (R.chat_candidates(result) or {}).get("候補") and not st.session_state.get(_chat_ack_key(result, target_ym)):
-        blockers.append("Chatworkだけで来た依頼の候補を確認していません（「1. 出荷実績」の確認欄）")
+    if R.chat_to_confirm(result) and not st.session_state.get(_chat_ack_key(result, target_ym)):
+        blockers.append("Chatworkで見つけた請求もれの候補を確認していません（「1. 出荷実績」の確認欄）")
     must = R.open_issues(result)   # 確認表の中で確かめるもの（返品の送料など）は、ここで重ねて聞かない
     if must and not st.checkbox(f"照合結果の要確認 {len(must)}件（{'・'.join(sorted({i['区分'] for i in must}))}）を確認した",
                                 key=prefix + "ack_review"):

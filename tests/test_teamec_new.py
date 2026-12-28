@@ -579,6 +579,29 @@ def test_chat_only_requests_stay_out_of_the_ledger_and_billing():
     assert R.chat_candidates(result)["候補"][0]["発言者"] == "担当者" and R.chat_candidates(SAMPLE_RESULT) is None
 
 
+def test_own_work_needs_confirmation_but_is_not_billed():
+    own = [{"日時": "2026-09-14 12:26", "発言者": "倉庫", "内容": "原因を調べました", "メッセージ": "https://example.com/o"}]
+    result = dict(RESULT_WITH_LEDGER, チャット依頼候補={"候補": [], "パピー側": own, "欠け": "", "ルーム": "x"})
+    assert R.chat_to_confirm(result) == own and R.ledger_rows(result) == R.ledger_rows(RESULT_WITH_LEDGER)
+    assert R.chat_to_confirm(dict(RESULT_WITH_LEDGER, チャット依頼候補={"候補": own})) == own   # 「パピー側」が無い前の照合結果
+    assert R.chat_to_confirm(SAMPLE_RESULT) == []
+
+
+def test_chat_box_shows_both_kinds():
+    from streamlit.testing.v1 import AppTest
+
+    def page():
+        from lib.invoice.teamec import ui
+        c = [{"日時": "2026-09-14 12:26", "発言者": "A", "内容": "先方の文", "メッセージ": "https://example.com/a"}]
+        o = [{"日時": "2026-09-15 12:26", "発言者": "B", "内容": "こちらの文", "メッセージ": "https://example.com/b"}]
+        ui._chat_box({"チャット依頼候補": {"候補": c, "パピー側": o, "欠け": ""}}, "2026-09")
+
+    at = AppTest.from_function(page).run()
+    text = "".join(m.value for m in at.markdown)
+    assert not at.exception and "先方の文" in text and "こちらの文" in text
+    assert "先方からの依頼 1件・パピー側から動いた作業 1件" in at.expander[0].label and len(at.checkbox) == 1
+
+
 def test_refetched_result_keeps_human_edits_on_the_same_rows():
     old = R.sheet_tables(RESULT_WITH_LEDGER, VER)
     old["返品"][1].update(計上する送料=1727, 送料確認=True)

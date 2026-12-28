@@ -589,6 +589,12 @@ def chat_candidates(result):
     return None if chat is None else chat
 
 
+def chat_to_confirm(result) -> list[dict]:
+    """発行の前に「確認した」が要るもの：先方からの依頼の候補＋パピー側から動いた作業の候補（2026-12-28 本人決定）。"""
+    chat = chat_candidates(result) or {}
+    return [*chat.get("候補", []), *chat.get("パピー側", [])]
+
+
 def ledger_rows(result) -> list[dict]:
     """依頼台帳の請求のたたき台（依頼×品目の行）。依頼の内容そのものは ledger_requests で別に見せる。
 
