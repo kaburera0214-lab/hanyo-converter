@@ -21,6 +21,11 @@ EXTRACT_TOOL = {
     "input_schema": {
         "type": "object",
         "properties": {
+            "document_kind": {"type": "string", "enum": ["invoice", "detail", "other"], "description": (
+                "書類の種類。invoice=支払いを求める請求書(公共料金やカードの利用明細・検針票も含む)。"
+                "detail=請求書に添えられた明細・納品書・内訳で、これ自体は支払いを求めていないもの"
+                "(表題が『請求書明細』『納品書』等で、振込先や請求元の記載が無いことが多い)。"
+                "other=どちらでもない。迷ったら invoice")},
             "company": {"type": "string", "description": "請求元(取引先)の会社名。株式会社等の法人格は付けたまま"},
             "current_amount": {"type": "integer", "description": "当月分の請求額(今回御買上・当月商品代金等、税込)。繰越を含めない当月発生分。赤伝(返品・マイナス請求)はマイナス値で返す"},
             "current_amount_extax": {"type": "integer", "description": "当月分の税抜合計(当月の商品代金＋送料の税抜金額)。繰越を含めない当月発生分の税抜額。突合用に重要。赤伝はマイナス値。無ければ0"},
@@ -53,12 +58,13 @@ EXTRACT_TOOL = {
             },
             "note": {"type": "string", "description": "読み取りが曖昧な点・注意事項を簡潔に"},
         },
-        "required": ["company", "current_amount", "total_amount"],
+        "required": ["document_kind", "company", "current_amount", "total_amount"],
     },
 }
 
 # 英語キー -> 日本語キー(アプリ内で使う名称)
 _KEY_MAP = {
+    "document_kind": "書類の種類",
     "company": "会社名", "current_amount": "当月請求額",
     "current_amount_extax": "当月税抜額", "total_amount": "今回請求額",
     "carryover": "前月繰越額", "tax": "消費税額", "bill_date": "請求日",
@@ -234,7 +240,10 @@ def extract_invoice(file_bytes, filename, model=HAIKU):
 def extract_with_fallback(file_bytes, filename):
     """haikuで試し、エラーや会社名欠落ならsonnetで再試行する。"""
     from .matching import normalize_name  # 「<UNKNOWN>」なども社名欠落として扱う
+    from .detail_docs import is_detail
     data = extract_invoice(file_bytes, filename, model=HAIKU)
+    if not data.get("_error") and is_detail(data):
+        return data  # 明細には社名が無くて当たり前。読み直しても出てこない
     if data.get("_error") or not normalize_name(data.get("会社名")):
         data2 = extract_invoice(file_bytes, filename, model=SONNET)
         if not data2.get("_error"):

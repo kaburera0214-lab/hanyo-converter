@@ -219,3 +219,77 @@ def test_社名が読めなければ上位モデルで読み直す(monkeypatch, 
     monkeypatch.setattr(E, "extract_invoice", lambda b, f, model: {
         "会社名": name if model == E.HAIKU else "取引先ア"})
     assert E.extract_with_fallback(b"", "a.pdf")["会社名"] == "取引先ア"
+
+
+# ── 明細・納品書を自動で外す ──
+def _detail(**kw):
+    return dict(_read("<UNKNOWN>", "明細.pdf"), 書類の種類="detail", 口座番号="", **kw)
+
+
+def _shown(at):
+    return " ".join(m.value for m in at.markdown)
+
+
+@pytest.mark.parametrize("registered,extracted", [
+    ([], [_read("取引先ア", "本体.pdf"), _detail()]),
+    ([], [_detail(), _read("取引先ア", "本体.pdf")]),
+    ([_inv("1", "取引先ア", ファイルリンク="本体.pdf")], [_detail()]),
+])
+def test_明細は自動で外し_何をなぜ外したか見せる(run, registered, extracted):
+    at = run(10, registered, payable_extracted=extracted)
+    assert "自動で外した書類：1件" in _shown(at)
+    assert "明細.pdf" in _shown(at) and "本体は 取引先ア 1,100円（本体.pdf）" in _shown(at)
+    assert not at.error and not at.warning
+    _btn(at, "payable_save_btn").click().run()
+    assert not at.exception, at.exception
+    row = next(r for r in run.saved if r["ファイルリンク"] == "明細.pdf")
+    assert (row["ステータス"], row["突合状態"]) == ("保留", "対象外")
+    assert row["抽出メモ"].startswith("【自動で対象外】明細・納品書のため。本体は 取引先ア")
+
+
+def test_自動で外した書類は請求書に戻せる(run):
+    i = 1
+    at = run(10, [], payable_extracted=[_read("取引先ア", "本体.pdf"), _detail()])
+    _btn(at, f"pay_restore_{i}").click().run()
+    assert "自動で外した書類：0件" in _shown(at)
+    assert _btn(at, "payable_save_btn").disabled, "戻した明細は社名が無いので確定できないはず"
+
+
+@pytest.mark.parametrize("extracted", [
+    [_detail()],                                                       # 明細しか届いていない
+    [_detail(), dict(_read("取引先ア", "本体.pdf"), 当月請求額=9999)],     # 金額が違う
+])
+def test_本体の請求書が無ければ明細でも外さない(run, extracted):
+    at = run(10, [], payable_extracted=extracted)
+    assert "自動で外した書類：0件" in _shown(at)
+    assert any("同じ金額の請求書が見つからない" in w.value for w in at.warning)
+    assert _btn(at, "payable_save_btn").disabled
+
+
+def test_本体まで外したら払い漏れを知らせる(run):
+    at = run(10, [], payable_extracted=[_read("取引先ア", "本体.pdf"), _detail()])
+    at.checkbox(key="pay_skip_0").check().run()
+    assert any("払い漏れ" in w.value for w in at.warning)
+
+
+def test_口座の書いてある書類は明細と言われても請求書として扱う(run):
+    at = run(10, [], payable_extracted=[
+        _read("取引先ア", "本体.pdf"), dict(_read("株式会社ア", "b.pdf"), 書類の種類="detail", 口座番号="1")])
+    assert "自動で外した書類：0件" in _shown(at)
+
+
+def test_登録した後も対象外の一覧に自動か手動かが出る(run):
+    at = run(10, [_inv("1", "<UNKNOWN>", ステータス="保留", 突合状態="対象外",
+                       抽出メモ="【自動で対象外】明細・納品書のため。本体は 取引先ア\n元のメモ"),
+                  _inv("2", "取引先ア", ステータス="保留", 突合状態="対象外", 抽出メモ="")])
+    assert "この月に対象外にした書類：2件" in _shown(at)
+    assert "🤖 自動" in _shown(at) and "✋ 手動" in _shown(at)
+
+
+def test_明細は社名が無くても読み直さない(monkeypatch):
+    from lib.payable import extract as E
+    calls = []
+    monkeypatch.setattr(E, "extract_invoice", lambda b, f, model: calls.append(model) or {
+        "会社名": "<UNKNOWN>", "書類の種類": "detail"})
+    E.extract_with_fallback(b"", "a.pdf")
+    assert calls == [E.HAIKU]

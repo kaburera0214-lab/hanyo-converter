@@ -20,6 +20,7 @@ st.caption("請求書PDF/画像をAIで読み取り、口座マスタと照合�
 
 from lib.payable import (app_init, extract, matching, bank_master as BM,
                          business_day as BD, duplicates as D, duplicates_ui as DUI,
+                         detail_docs as DD,
                          notion_payable as N)
 
 try:
@@ -150,6 +151,9 @@ if entries and st.button("🤖 AIで読み取る", type="primary", key="payable_
         results.append(data)
         filebytes[fname] = fbytes
         prog.progress((i + 1) / len(entries))
+    # 前回の読取結果に対する入力（会社名・突合しない等）を、別のファイルに引き継がない
+    for k in [k for k in st.session_state if str(k).startswith("pay_")]:
+        del st.session_state[k]
     st.session_state["payable_extracted"] = results
     st.session_state["payable_filebytes"] = filebytes
     prog.empty()
@@ -170,6 +174,15 @@ else:
     _all_regs = st.session_state["payable_registered"]
     # 確認済は一覧に出さないが、確定の判定には含める
     DUI.render_registered(st, db_ids, _all_regs, look, "reg")
+    _excluded = DD.excluded(_all_regs)
+    if _excluded:
+        with st.container(border=True):
+            st.markdown(f"**🧾 この月に対象外にした書類：{len(_excluded)}件**（支払いには入りません）")
+            for _auto, r in _excluded:
+                st.markdown(f"- {'🤖 自動' if _auto else '✋ 手動'}　{DUI.label(r)}"
+                            + (f"　→ {r['抽出メモ'][len(DD.MEMO):].splitlines()[0]}" if _auto else ""))
+            st.caption("戻すときは、下の一覧でその書類の『突合しない』のチェックを外し、"
+                       "ステータスを『読取済』にして保存してください。")
     regs = [r for r in _all_regs if r.get("ステータス") != "確認済"]
     _n_done = len(_all_regs) - len(regs)
     if not regs:
@@ -203,6 +216,10 @@ else:
                         comp = d.get("会社名", "")
                         mm = look["by_norm"].get(matching.normalize_name(comp))
                         mism, _ = _account_mismatch(mm, d)
+                        _old = str(r.get("抽出メモ") or "")
+                        if _old.startswith(DD.MEMO):  # 自動で外した理由は読み直しても残す
+                            d["信頼度メモ"] = (_old.splitlines()[0] + "\n"
+                                             + str(d.get("信頼度メモ") or ""))
                         N.update_invoice_fields(
                             db_ids, r["id"], 会社名=comp,
                             当月税抜額=d.get("当月税抜額", 0), 当月請求額=d.get("当月請求額", 0),
@@ -343,6 +360,42 @@ if not results:
 st.markdown("### 2. 読取結果の確認")
 st.caption("内容を確認し、必要なら金額・会社名を修正してから登録してください。")
 
+# ── 明細・納品書を自動で外す（読み取るたびに1回だけ判定。人が戻したら上書きしない） ──
+_reg_live = [r for r in (st.session_state.get("payable_registered", []) if target_ym.strip() else [])
+             if r.get("ファイルリンク") not in {d.get("_file") for d in results}]
+for _i, _d in enumerate(results):
+    if "_外した理由" not in _d:
+        _body = (DD.find_body(_d, results + _reg_live, look)
+                 if not _d.get("_error") and DD.is_detail(_d) else None)
+        _d["_外した理由"] = DD.reason(_body, look) if _body else ""
+        if _body:
+            st.session_state[f"pay_skip_{_i}"] = True
+
+
+def _is_auto(idx, data):
+    return bool(data.get("_外した理由")) and bool(st.session_state.get(f"pay_skip_{idx}"))
+
+
+def _restore(idx):
+    st.session_state[f"pay_skip_{idx}"] = False
+
+
+_autos = [(i, d) for i, d in enumerate(results) if _is_auto(i, d)]
+with st.container(border=True):
+    st.markdown(f"**🧾 自動で外した書類：{len(_autos)}件**")
+    if not _autos:
+        st.caption("明細・納品書として自動で外した書類はありません。")
+    else:
+        st.caption("支払いには入りません。記録は『対象外』として残ります。違っていたら請求書に戻してください。")
+    for _i, _d in _autos:
+        _a1, _a2 = st.columns([4, 1])
+        _a1.markdown(f"**{_d.get('_file', '')}**　{int(_d.get('当月請求額') or 0):,}円  \n"
+                     f"理由：{_d['_外した理由']}")
+        _a2.button("↩️ 請求書に戻す", key=f"pay_restore_{_i}", on_click=_restore, args=(_i,))
+        if st.toggle("📄 書類を見る", key=f"pay_autoprev_{_i}"):
+            _preview(_d.get("_file", ""), f"auto_{_i}")
+
+
 def _file_issue(data):
     """このファイルに警告/エラーがあるか(アコーディオン展開判定)。
     複数口座でもマスタ口座が一致していれば警告にしない。"""
@@ -380,6 +433,9 @@ def _render_file(idx, data):
     if data.get("_error"):
         st.error(data["_error"])
         return
+    if DD.is_detail(data) and not data.get("_外した理由"):
+        st.warning("🧾 明細・納品書のようですが、同じ金額の請求書が見つからないため外していません。"
+                   "本体の請求書が届いているか確かめてください。")
     hc1, hc2 = st.columns([3, 2])
     skip = hc1.checkbox("このファイルは突合しない（内訳・重複など。データは保持されます）",
                         key=f"pay_skip_{idx}")
@@ -388,6 +444,9 @@ def _render_file(idx, data):
         _preview(fn, idx)
     if skip:
         st.caption("→ 突合対象外として『保留』で保持します（後でNG掘り下げに使えます）。")
+        if data.get("_外した理由"):
+            st.info("🤖 自動で外しました： " + data["_外した理由"])
+            data = dict(data, 信頼度メモ=f"{DD.MEMO}{data['_外した理由']}\n{data.get('信頼度メモ') or ''}")
         rows_for_save.append(_base_row(
             data, fn, comp=data.get("会社名", ""),
             cur=int(data.get("当月請求額", 0) or 0), cur_ex=int(data.get("当月税抜額", 0) or 0),
@@ -494,20 +553,22 @@ for idx, data in enumerate(results):
 
 rows_for_save = []
 for gkey, items in _groups.items():
-    grp_issue = any(_file_issue(d) for _, d in items)
+    grp_issue = any(_file_issue(d) and not _is_auto(i, d) for i, d in items)
     if gkey[0] == "folder":
         icon = "⚠️" if grp_issue else "✅"
         title = f"{icon} 📁 {gkey[1]}（{len(items)}ファイル）"
         multi = True
     else:
         idx, d = items[0]
-        icon = "⛔" if d.get("_error") else ("⚠️" if grp_issue else "✅")
+        icon = ("⛔" if d.get("_error") else "🧾" if _is_auto(idx, d)
+                else "⚠️" if grp_issue else "✅")
         title = f"{icon} {d.get('_file','')} — {d.get('会社名', '(会社名不明)')}"
         multi = False
     with st.expander(title, expanded=grp_issue):
         for idx, d in items:
             if multi:
-                fi = "⛔" if d.get("_error") else ("⚠️" if _file_issue(d) else "✅")
+                fi = ("⛔" if d.get("_error") else "🧾" if _is_auto(idx, d)
+                      else "⚠️" if _file_issue(d) else "✅")
                 st.markdown(f"#### {fi} {d.get('_file','').rsplit('/', 1)[-1]} "
                             f"— {d.get('会社名', '(会社名不明)')}")
             _render_file(idx, d)
@@ -525,6 +586,10 @@ _unnamed = D.unnamed(rows_for_save)
 for _r in _unnamed:
     st.error("⛔ 社名が読めていません。上のファイル欄で会社名を入れるか、請求書の内訳なら"
              "『このファイルは突合しない』にチェックしてください： " + DUI.label(_r))
+for _i, _d in _autos:  # 外した後に本体のほうも外した・金額を直した場合、払い漏れになる
+    if not DD.find_body(_d, rows_for_save + _reg_live, look):
+        st.warning(f"⚠️ {_d.get('_file', '')} は明細として外しましたが、同じ金額の請求書が"
+                   "支払い対象に残っていません。払い漏れにならないか確かめてください。")
 _new_files = {r["ファイルリンク"] for r in rows_for_save}
 _registered = [r for r in (st.session_state.get("payable_registered", [])
                            if target_ym.strip() else [])
@@ -607,6 +672,8 @@ if st.button("💾 読取済として登録", type="primary", key="payable_save_
         msg += f"（確認済以降の{protected}件は保護のためスキップ）"
     if learned:
         msg += f"（{learned}件の会社名の読み間違いを別名として学習）"
+    if _autos:
+        msg += f"（うち明細・納品書{len(_autos)}件は自動で対象外）"
     msg += "。次は『突合確認』ページへ。"
     st.session_state["payable_save_msg"] = msg
     st.rerun()
