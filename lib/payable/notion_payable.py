@@ -10,7 +10,7 @@ import json
 
 # スキーマ(列)を変更したらこの版数を上げる。app_initがセッションキャッシュを
 # 無視して ensure_databases(不足列の自動追加) を再実行する。
-SCHEMA_VERSION = "2026-09-16a"
+SCHEMA_VERSION = "2026-12-28a"
 
 DB_SCHEMAS = {
     "支払_取引先マスタ": {
@@ -92,7 +92,10 @@ DB_SCHEMAS = {
             {"name": "マスタ未登録", "color": "yellow"},
             {"name": "対象外", "color": "default"},
             {"name": "口座振替", "color": "blue"},
+            {"name": "重複", "color": "red"},
         ]}},
+        # 同じ取引先に2枚以上あるのが正しいと人が確かめた印（lib/payable/duplicates.py）
+        "複数請求OK": {"checkbox": {}},
         "NE合算額": {"number": {}},
         "NE送料": {"number": {}},
         "差額": {"number": {}},
@@ -459,7 +462,7 @@ def add_alias_by_company(db_ids, company, alias):
     import re
     from .matching import normalize_name
     alias = str(alias).strip()
-    if not alias:
+    if not normalize_name(alias):  # 空・<UNKNOWN> などは覚えない
         return False
     target = normalize_name(company)
     for row in _query_all(db_ids["支払_取引先マスタ"]):
@@ -595,6 +598,7 @@ def save_invoice(db_ids, data):
     props["ステータス"] = {"select": {"name": data.get("ステータス", "読取済")}}
     props["突合状態"] = {"select": {"name": data.get("突合状態", "未突合")}}
     props["突合対象"] = {"checkbox": bool(data.get("突合対象", True))}
+    props["複数請求OK"] = {"checkbox": bool(data.get("複数請求OK"))}
     client.pages.create(parent={"database_id": db_ids["支払_請求書"]}, properties=props)
 
 
@@ -627,6 +631,7 @@ def load_invoices(db_ids, target_ym=None, status=None):
             "抽出_口座名義": _read_rt(p.get("抽出_口座名義")),
             "口座相違フラグ": _read_check(p.get("口座相違フラグ")),
             "突合対象": _read_check(p.get("突合対象")),
+            "複数請求OK": _read_check(p.get("複数請求OK")),
             "ステータス": st_,
             "突合状態": _read_select(p.get("突合状態")),
             "NE合算額": _read_num(p.get("NE合算額")),
@@ -651,7 +656,7 @@ def update_invoice_fields(db_ids, page_id, **fields):
         elif k in ("当月請求額", "当月税抜額", "今回請求額", "NE合算額", "NE送料", "差額",
                    "前月繰越額", "消費税額"):
             props[k] = {"number": _to_num(v)}
-        elif k in ("口座相違フラグ", "突合対象", "軽減税率"):
+        elif k in ("口座相違フラグ", "突合対象", "軽減税率", "複数請求OK"):
             props[k] = {"checkbox": bool(v)}
         else:
             props[k] = {"rich_text": _rt(v)}

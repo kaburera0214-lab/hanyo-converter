@@ -18,9 +18,20 @@ import re
 import unicodedata
 
 
+# AIが社名を読めなかったときに返す文字。社名として扱うと、別名に覚えたとたん
+# 『社名の読めない請求書』が全部その取引先に結びつく（2026-12-28 に発生）。
+_UNREADABLE = re.compile(
+    r"[<\[(]?\s*(unknown|none|null|n/?a|不明|会社名不明|記載なし|記載無し|読取不可|判読不能)\s*[>\])]?",
+    re.IGNORECASE)
+
+
+def is_unreadable_name(s):
+    return bool(_UNREADABLE.fullmatch(unicodedata.normalize("NFKC", str(s or "")).strip()))
+
+
 def normalize_name(s):
     """会社名の表記ゆれを吸収した突合キー。NE仕入先名の接頭コードも除去。"""
-    if not s:
+    if not s or is_unreadable_name(s):
         return ""
     s = unicodedata.normalize("NFKC", str(s)).strip()
     # 先頭・末尾の【...】(倉庫コード/個口数など)を除去

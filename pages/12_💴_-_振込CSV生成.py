@@ -19,7 +19,8 @@ st.title("💴 振込CSV生成（楽天銀行 総合振込）")
 st.caption("『確認済』の請求書から楽天銀行インポート用CSVを作成します。")
 
 from lib.payable import (app_init, matching, rakuten_csv, mf_csv,
-                         business_day as BD, notion_payable as N)
+                         business_day as BD, duplicates as D, duplicates_ui as DUI,
+                         notion_payable as N)
 
 try:
     db_ids = app_init.init_payable()
@@ -42,12 +43,22 @@ st.session_state["payable_exec"] = exec_date
 if c3.button("🔄 再読込", key="csv_reload"):
     st.session_state.pop("csv_invoices", None)
 
-if "csv_invoices" not in st.session_state:
-    st.session_state["csv_invoices"] = N.load_invoices(db_ids, target_ym=target_ym, status="確認済")
-confirmed = st.session_state["csv_invoices"]
+if ("csv_invoices" not in st.session_state
+        or st.session_state.get("csv_invoices_ym") != target_ym):
+    st.session_state["csv_invoices"] = N.load_invoices(db_ids, target_ym=target_ym)
+    st.session_state["csv_invoices_ym"] = target_ym
+month_invoices = st.session_state["csv_invoices"]
+confirmed = [i for i in month_invoices if i.get("ステータス") == "確認済"]
 
 master_rows = N.load_master(db_ids)
 look = matching.build_master_lookup(master_rows)
+
+if st.session_state.pop("csv_changed", False):
+    st.warning("表示した後に請求書が変わっていたため、読み直しました。内容を確かめて、もう一度押してください。")
+
+# 1つの取引先に2枚以上あるまま進むと二重払い・二重計上になる。下のCSVは3つとも作らせない
+if DUI.render_registered(st, db_ids, D.unresolved(month_invoices, look), "csv"):
+    st.stop()
 
 # 確認済請求書をマスタ口座に結合
 records, skipped = [], []
@@ -69,16 +80,19 @@ for inv in confirmed:
     if not (m.get("銀行番号") and m.get("支店番号") and m.get("口座番号")):
         skipped.append((inv["会社名"], "口座情報が不足"))
         continue
-    if amount <= 0:
-        skipped.append((inv["会社名"], "金額が0以下"))
-        continue
     records.append({
         "会社名": m["会社名"],
         "銀行番号": m["銀行番号"], "支店番号": m["支店番号"],
         "預金種目": m.get("預金種目", "普通"), "口座番号": m["口座番号"],
         "受取人口座名": m.get("受取人口座名", ""), "金額": amount,
+        "_key": D.supplier_key(inv, look),
         "_master": m,   # ②総合振込仕訳帳CSVで勘定科目・源泉税額を引くのに使う
     })
+
+# 『複数請求OK』の取引先は合算して1行にする（赤伝のマイナスもここで差し引かれる）
+records = D.merge_records(records)
+skipped += [(r["会社名"], "金額が0以下") for r in records if r["金額"] <= 0]
+records = [r for r in records if r["金額"] > 0]
 
 st.markdown(f"### 振込対象：{len(records)}件")
 if records:
@@ -101,6 +115,12 @@ st.markdown("---")
 disabled = not records or not exec_date.strip()
 if st.button("📥 楽天CSVを生成してダウンロード", type="primary", disabled=disabled,
              key="csv_gen"):
+    # 別の画面・別の人が直した後の古い表示のまま出さない
+    _fresh = N.load_invoices(db_ids, target_ym=target_ym)
+    if _fresh != month_invoices:
+        st.session_state["csv_invoices"] = _fresh
+        st.session_state["csv_changed"] = True
+        st.rerun()
     csv_bytes = rakuten_csv.build_csv_bytes(records, exec_date.strip())
     csv_name = f"楽天総合振込_{target_ym}_{exec_date.strip()}.csv"
     try:

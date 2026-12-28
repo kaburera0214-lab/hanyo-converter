@@ -1,0 +1,183 @@
+# -*- coding: utf-8 -*-
+"""1つの取引先に2枚以上の請求書が結びついたら止める（2026-12-28 の二重払い寸前の再発防止）。"""
+import glob
+import os
+import sys
+
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from lib.payable import duplicates as D, matching as M  # noqa: E402
+from test_page12_soufurikomi_render import _MASTER, _app_test  # noqa: E402
+
+YM = "2026-05"
+NE_CSV = ("発注伝票番号,仕入先cd,仕入先名,特記事項,金額,作成日\r\n"
+          "1,a001,取引先ア,,1000,2026/05/10\r\n").encode("cp932")
+
+
+def _master():
+    a = dict(_MASTER["取引先ア"], 別名="株式会社ア;<UNKNOWN>", NE仕入先cd="a001", 科目="仕入")
+    return [a, dict(_MASTER["社労士オ"], 別名="", NE仕入先cd="")]
+
+
+def _inv(i, name, **kw):
+    return {"id": i, "会社名": name, "当月請求額": 1100, "当月税抜額": 1000, "ステータス": "確認済",
+            "突合状態": "一致", "軽減税率": False, "ファイルリンク": f"{i}.pdf", "複数請求OK": False,
+            "口座相違フラグ": False, **kw}
+
+
+LOOK = M.build_master_lookup(_master())
+
+
+def test_読めなかった社名は別名にあっても取引先に結びつけない():
+    for s in ("<UNKNOWN>", "unknown", "不明", "（記載なし）", "N/A"):
+        assert M.normalize_name(s) == "", s
+        assert M.lookup_master(LOOK, s) is None, s
+    assert M.normalize_name("アンノウン商事") and M.normalize_name("Unknown Works")
+
+
+def test_読めなかった社名は別名に覚えない(monkeypatch):
+    from lib.payable import notion_payable as N
+    monkeypatch.setattr(N, "_query_all", lambda *_: pytest.fail("覚えようとした"))
+    assert N.add_alias_by_company({"支払_取引先マスタ": "x"}, "取引先ア", "<UNKNOWN>") is False
+
+
+def test_読み取った社名が違っても同じ取引先なら重複():
+    pair = [_inv("1", "取引先ア"), _inv("2", "株式会社ア")]
+    assert list(D.unresolved(pair, LOOK)) == ["取引先ア"]
+    pair[0]["複数請求OK"] = pair[1]["複数請求OK"] = True
+    assert not D.unresolved(pair, LOOK)
+    assert D.unresolved(pair + [_inv("3", "取引先ア")], LOOK), "後から増えた1枚を見逃した"
+
+
+@pytest.mark.parametrize("kw", [{"突合状態": "対象外"}, {"突合状態": "口座振替"}, {"ステータス": "保留"}])
+def test_支払わないものは数えない(kw):
+    assert not D.group([_inv("1", "取引先ア"), _inv("2", "株式会社ア", **kw)], LOOK)
+
+
+@pytest.fixture
+def run(monkeypatch):
+    from lib import auth
+    from lib.payable import app_init, notion_payable as N
+    updates, saved = {}, []
+
+    def _go(page, invoices, **state):
+        monkeypatch.setattr(auth, "require_role", lambda *a, **k: None)
+        monkeypatch.setattr(app_init, "init_payable", lambda *a, **k: {})
+        monkeypatch.setattr(N, "load_master", lambda *a, **k: _master())
+        monkeypatch.setattr(N, "load_invoices", lambda *a, target_ym=None, **k: [
+            dict(i, **updates.get(i["id"], {})) for i in invoices] if target_ym == YM else [])
+        monkeypatch.setattr(N, "update_invoice_fields",
+                            lambda _d, i, **f: updates.setdefault(i, {}).update(f))
+        monkeypatch.setattr(N, "save_invoice", lambda _d, r: saved.append(r))
+        monkeypatch.setattr(N, "save_transfer_history", lambda *a, **k: None)
+        at = _app_test().from_file(glob.glob(os.path.join(ROOT, "pages", f"{page}_*"))[0],
+                                   default_timeout=60)
+        at.session_state["payable_target_ym"] = YM
+        for k, v in state.items():
+            at.session_state[k] = v
+        at.run()
+        assert not at.exception, at.exception
+        return at
+    _go.updates, _go.saved = updates, saved
+    return _go
+
+
+def _btn(at, key):
+    return next((b for b in at.button if b.key == key), None)
+
+
+def _errors(at):
+    return " ".join(e.value for e in at.error)
+
+
+PAIR = [_inv("1", "取引先ア"), _inv("2", "株式会社ア")]
+
+
+def test_振込CSVは重複があると作れず_1枚に決めると作れる(run):
+    at = run(12, PAIR, payable_exec="0630")
+    assert "2枚以上" in _errors(at)
+    assert _btn(at, "csv_gen") is None
+    assert _btn(at, "csv_dupbtn_1").disabled, "選ぶ前に確定できてしまう"
+    at.radio(key="csv_dup_1").set_value(0).run()
+    _btn(at, "csv_dupbtn_1").click().run()
+    assert not at.exception, at.exception
+    assert run.updates == {"2": {"ステータス": "保留", "突合対象": False, "突合状態": "対象外"}}
+    assert not at.error
+    assert any("振込対象：1件" in m.value for m in at.markdown)
+    _btn(at, "csv_gen").click().run()
+    name, data = at.session_state["csv_payload"]
+    assert data.decode("cp932").count("\r\n") == 1 and ",1100," in data.decode("cp932")
+
+
+def test_どれも正しいなら合算して1行(run):
+    at = run(12, PAIR, payable_exec="0630")
+    from lib.payable import duplicates_ui as DUI
+    at.radio(key="csv_dup_1").set_value(DUI.ALL_OK).run()
+    _btn(at, "csv_dupbtn_1").click().run()
+    _btn(at, "csv_gen").click().run()
+    assert not at.exception, at.exception
+    text = at.session_state["csv_payload"][1].decode("cp932")
+    assert text.count("\r\n") == 1 and ",2200," in text
+
+
+def test_表示後に1枚増えたら古い内容のまま出さない(run):
+    invoices = [_inv("1", "取引先ア")]
+    at = run(12, invoices, payable_exec="0630")
+    invoices.append(_inv("2", "株式会社ア"))
+    _btn(at, "csv_gen").click().run()
+    assert "csv_payload" not in at.session_state
+    assert "2枚以上" in _errors(at)
+
+
+def test_突合は重複を一致にしない(run):
+    at = run(11, [dict(i, ステータス="読取済", 突合状態="未突合") for i in PAIR], match_ne_bytes=NE_CSV)
+    _btn(at, "match_run").click().run()
+    assert not at.exception, at.exception
+    assert {u["突合状態"] for u in run.updates.values()} == {"重複"}
+    assert "2枚以上" in _errors(at)
+    assert at.selectbox(key="match_st_1").value == "読取済", "重複の既定が確認済になっている"
+
+
+def test_OK済みの複数請求は合計で発注と比べる(run):
+    half = [_inv(i, n, 当月税抜額=500, 複数請求OK=True, 突合状態="未突合", ステータス="読取済")
+            for i, n in (("1", "取引先ア"), ("2", "株式会社ア"))]
+    at = run(11, half, match_ne_bytes=NE_CSV)
+    _btn(at, "match_run").click().run()
+    assert not at.exception, at.exception
+    assert {u["突合状態"] for u in run.updates.values()} == {"一致"}
+
+
+def _read(name, file):
+    return {"会社名": name, "_ai会社名": name, "当月請求額": 1100, "当月税抜額": 1000, "_file": file}
+
+
+@pytest.mark.parametrize("registered,extracted", [
+    ([], [_read("取引先ア", "a.pdf"), _read("株式会社ア", "b.pdf")]),      # 今回の2枚どうし
+    ([_inv("1", "取引先ア")], [_read("株式会社ア", "b.pdf")]),             # 登録済み（確認済）と今回
+])
+def test_取込の時点で登録を止める(run, registered, extracted):
+    at = run(10, registered, payable_extracted=extracted)
+    assert "2枚の請求書" in _errors(at)
+    assert _btn(at, "payable_save_btn").disabled
+    at.checkbox(key="pay_dupok_取引先ア_2").check().run()
+    assert not _btn(at, "payable_save_btn").disabled
+    _btn(at, "payable_save_btn").click().run()
+    assert not at.exception, at.exception
+    assert len(run.saved) == len(extracted) and all(r["複数請求OK"] for r in run.saved)
+    assert all(run.updates[r["id"]]["複数請求OK"] for r in registered)
+
+
+def test_取込で突合しないを選べば登録できる(run):
+    at = run(10, [], payable_extracted=[_read("取引先ア", "a.pdf"), _read("株式会社ア", "b.pdf")])
+    at.checkbox(key="pay_skip_1").check().run()
+    assert not _btn(at, "payable_save_btn").disabled
+
+
+def test_同じファイルの読み直しは重複にしない(run):
+    at = run(10, [_inv("1", "取引先ア", ステータス="読取済", ファイルリンク="a.pdf")],
+             payable_extracted=[_read("取引先ア", "a.pdf")])
+    assert not _btn(at, "payable_save_btn").disabled

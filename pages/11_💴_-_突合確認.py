@@ -19,7 +19,7 @@ st.title("💴 突合確認（発注データとの照合）")
 st.caption("ネクストエンジン発注データと請求書を会社名＋金額で突合します。")
 
 from lib.payable import (app_init, matching, extract, business_day as BD,
-                         notion_payable as N)
+                         duplicates as D, duplicates_ui as DUI, notion_payable as N)
 
 try:
     db_ids = app_init.init_payable()
@@ -63,8 +63,10 @@ ne_agg = matching.aggregate_ne(ne_rows, y, m)
 st.success(f"発注データ {len(ne_rows)}行 / 対象月 {target_ym} の仕入先 {len(ne_agg)}件を合算しました。")
 
 # 請求書(読取済以降)を取得
-if "match_invoices" not in st.session_state:
+if ("match_invoices" not in st.session_state
+        or st.session_state.get("match_invoices_ym") != target_ym):
     st.session_state["match_invoices"] = N.load_invoices(db_ids, target_ym=target_ym)
+    st.session_state["match_invoices_ym"] = target_ym
 invoices = st.session_state["match_invoices"]
 if not invoices:
     st.warning(f"対象月 {target_ym} の請求書がありません。先に『請求書取込』で登録してください。")
@@ -175,12 +177,25 @@ if st.button("🔁 突合を実行/再計算", type="primary", key="match_run"):
     # ステータスのプルダウン既定値を再適用するため、既存のウィジェット状態をリセット
     for _k in [k for k in list(st.session_state.keys()) if str(k).startswith("match_st_")]:
         del st.session_state[_k]
+    # 1枚ずつ発注額と比べると、同じ請求書が2枚あっても両方『一致』になる。
+    # 2枚以上ある取引先は、OK済みなら合計で比べ、未確認なら『重複』で止める。
+    _multi = D.group(invoices, look)
+    _sum_of, _dup_ids = {}, set()
+    for _recs in _multi.values():
+        for _r in _recs:
+            if D.is_approved(_recs):
+                _sum_of[_r["id"]] = sum(_extax(x) for x in _recs)
+            else:
+                _dup_ids.add(_r["id"])
     linked = []  # 名称一致で判明した仕入先cdをマスタへ保存(次回から確実に紐づく)
     auto_confirmed = []  # 請求 < 発注 で自動的に確認済にしたもの
     for inv in invoices:
         if inv.get("突合状態") in ("対象外", "口座振替"):
             continue  # 突合しない指定・口座振替はスキップ(保持はする)
-        r = matching.match_invoice(inv["会社名"], _extax(inv), look, ne_agg, tolerance=tol)
+        r = matching.match_invoice(inv["会社名"], _sum_of.get(inv["id"], _extax(inv)),
+                                   look, ne_agg, tolerance=tol)
+        if inv["id"] in _dup_ids:
+            r["状態"] = D.STATE
         denpyo = ",".join(str(d) for d in r.get("NE伝票", []))
         # 名称で拾えた＝マスタのNE仕入先cdが空。判明したcdをマスタに登録しておく。
         if r.get("紐付け方法") == "名称" and r.get("NE仕入先cd"):
@@ -237,6 +252,7 @@ def yen(v):
 def _row_color(stt):
     return {
         "一致": "background-color:#e6f4ea",
+        D.STATE: "background-color:#fde8e8",
         "金額不一致": "background-color:#fde8e8",
         "発注なし": "background-color:#fff4e5",
         "マスタ未登録": "background-color:#fffbe6",
@@ -271,6 +287,14 @@ def _ne_link_label(inv):
     return "未紐付け"
 
 
+# 突合した後に1枚増えた場合も含め、今の時点で重複しているものは『重複』として見せる
+_dup_groups = D.unresolved(invoices, look)
+_dup_now = {r["id"] for recs in _dup_groups.values() for r in recs}
+for _i in invoices:
+    if _i["id"] in _dup_now:
+        _i["突合状態"] = D.STATE
+
+
 def _shiire_no_order(inv):
     """科目が仕入なのに発注なし(=締め跨ぎ等の要調査)。"""
     return inv.get("突合状態") == "発注なし" and _kamoku(inv) == "仕入"
@@ -298,7 +322,7 @@ styled = df.style.apply(lambda s: _colors, subset=["突合状態"])
 st.dataframe(styled, use_container_width=True)
 
 n_ok = sum(1 for i in invoices if i.get("突合状態") == "一致")
-n_err = sum(1 for i in invoices if i.get("突合状態") in ("金額不一致", "発注なし"))
+n_err = sum(1 for i in invoices if i.get("突合状態") in ("金額不一致", "発注なし", D.STATE))
 st.caption(f"一致 {n_ok}件 / 要確認 {n_err}件 / 全{len(invoices)}件")
 if any(_shiire_no_order(i) for i in invoices):
     st.warning("🔴 科目『仕入』なのに発注が見つからない取引先があります。"
@@ -310,35 +334,7 @@ if _fallback:
             "（端数で±数円ズレる場合は許容誤差を設定してください）： "
             + "、".join(_fallback))
 
-# 同一会社名の重複検知(突合対象外=対象外は除外)
-from collections import defaultdict
-_groups = defaultdict(list)
-for inv in invoices:
-    if inv.get("突合状態") in ("対象外", "口座振替"):
-        continue
-    _groups[matching.normalize_name(inv["会社名"])].append(inv)
-_dups = {k: v for k, v in _groups.items() if len(v) > 1}
-if _dups:
-    st.markdown("### ⚠️ 同一会社名の重複")
-    st.caption(f"{len(_dups)}社で会社名が重複しています。残すレコードを選び、それ以外を削除できます。")
-    for norm, recs in _dups.items():
-        with st.container(border=True):
-            st.markdown(f"**{recs[0]['会社名']}**（{len(recs)}件）")
-            labels = [f"{yen(r['当月請求額'])}円 / {r.get('ファイルリンク','') or '(ファイル名なし)'} "
-                      f"/ {r['ステータス']} / {r.get('突合状態','')}" for r in recs]
-            keep = st.radio("残すレコード", options=list(range(len(recs))),
-                            format_func=lambda j, _l=labels: _l[j], key=f"dupkeep_{norm}")
-            with st.popover("🗑️ 選択以外を削除"):
-                st.warning("⚠️ 必ず請求書（PDF）の内容を確認してから実行してください。"
-                           "削除は取り消せません。")
-                ok = st.checkbox("請求書を確認しました", key=f"dupok_{norm}")
-                if st.button("選択以外を削除する", type="primary", disabled=not ok,
-                             key=f"dupbtn_{norm}"):
-                    for j, r in enumerate(recs):
-                        if j != keep:
-                            N.delete_invoice(db_ids, r["id"])
-                    st.session_state.pop("match_invoices", None)
-                    st.rerun()
+DUI.render_registered(st, db_ids, _dup_groups, "match")
 
 st.markdown("### 3. ステータス更新")
 st.caption("各請求書を確認し、問題なければ『確認済』にしてください"
@@ -386,7 +382,7 @@ def _prev_note(inv):
 
 
 NE_URL = "https://main.next-engine.com/userg5210?dnum={}"
-_ICON = {"一致": "✅", "金額不一致": "⚠️", "発注なし": "🟠", "マスタ未登録": "🟡", "未突合": "⬜"}
+_ICON = {D.STATE: "⛔", "一致": "✅", "金額不一致": "⚠️", "発注なし": "🟠", "マスタ未登録": "🟡", "未突合": "⬜"}
 _STAT = ["読取済", "確認済"]  # 簡素化: 読取済→確認済の2段(確認済=振込CSV対象)
 
 # 対象外・保留はこのページには出さない(取込ページで扱う)

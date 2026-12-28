@@ -19,7 +19,8 @@ st.title("💴 請求書取込（買掛）")
 st.caption("請求書PDF/画像をAIで読み取り、口座マスタと照合して登録します。")
 
 from lib.payable import (app_init, extract, matching, bank_master as BM,
-                         business_day as BD, notion_payable as N)
+                         business_day as BD, duplicates as D, duplicates_ui as DUI,
+                         notion_payable as N)
 
 try:
     db_ids = app_init.init_payable()
@@ -167,6 +168,8 @@ else:
         st.session_state["payable_reg_ym"] = target_ym
     # 『確認済』(突合確認ページで承認済み)は、この画面ではもう触らないので出さない
     _all_regs = st.session_state["payable_registered"]
+    # 確認済は一覧に出さないが、重複の判定には含める
+    DUI.render_registered(st, db_ids, D.unresolved(_all_regs, look), "reg")
     regs = [r for r in _all_regs if r.get("ステータス") != "確認済"]
     _n_done = len(_all_regs) - len(regs)
     if not regs:
@@ -181,8 +184,7 @@ else:
         _STAT2 = ["保留", "読取済", "確認済"]
 
         def _drop_caches():
-            st.session_state.pop("payable_registered", None)
-            st.session_state.pop("match_invoices", None)
+            DUI.drop_caches(st)
 
         # 保留レコードを、アップロード中のファイル(ファイル名一致)でAI再読取
         holds = [r for r in regs if r["ステータス"] == "保留"]
@@ -518,7 +520,34 @@ _save_msg = st.session_state.pop("payable_save_msg", None)
 if _save_msg:
     st.success(_save_msg)
 
-if st.button("💾 読取済として登録", type="primary", key="payable_save_btn"):
+# ── 1つの取引先に2枚以上（登録済みの分も合わせて見る） ──
+_new_files = {r["ファイルリンク"] for r in rows_for_save}
+_registered = [r for r in (st.session_state.get("payable_registered", [])
+                           if target_ym.strip() else [])
+               if r.get("ファイルリンク") not in _new_files]  # 同じファイルは上書きされる
+_blocked = False
+_mark_ok = []  # 登録と同時に『複数請求OK』を付ける登録済みレコード
+for _key, _recs in D.group(rows_for_save + _registered, look).items():
+    if all(r.get("id") for r in _recs) or D.is_approved(_recs):
+        continue  # 登録済みどうしの重複は上の欄で解決する
+    with st.container(border=True):
+        st.error("⛔ " + DUI.summary(_key, _recs))
+        for r in _recs:
+            st.write(("- 登録済み： " if r.get("id") else "- 今回： ") + DUI.label(r))
+        st.caption("同じ請求書・内訳なら、上のファイル欄で『このファイルは突合しない』にチェック。"
+                   "社名の読み違いなら会社名を直してください。")
+        if st.checkbox(DUI.ALL_OK, key=f"pay_dupok_{_key}_{len(_recs)}"):
+            for r in _recs:
+                if r.get("id"):
+                    _mark_ok.append(r)
+                else:
+                    r[D.OK_FIELD] = True
+        else:
+            _blocked = True
+if _blocked:
+    st.error("⛔ 上の重複を解決すると登録できます。")
+
+if st.button("💾 読取済として登録", type="primary", key="payable_save_btn", disabled=_blocked):
     if not target_ym.strip():
         st.error("対象月を入力してください。")
         st.stop()
@@ -530,6 +559,8 @@ if st.button("💾 読取済として登録", type="primary", key="payable_save_
                     if e.get("ファイルリンク", "")}
     except Exception:  # noqa: BLE001
         existing = {}
+    for r in _mark_ok:
+        N.update_invoice_fields(db_ids, r["id"], 複数請求OK=True, 突合状態="未突合")
     saved = replaced = protected = 0
     learned = 0
     for r in rows_for_save:
@@ -562,8 +593,7 @@ if st.button("💾 読取済として登録", type="primary", key="payable_save_
         except Exception as e:  # noqa: BLE001
             st.error(f"{r['会社名']} の登録に失敗: {e}")
     st.session_state.pop("payable_extracted", None)
-    st.session_state.pop("payable_registered", None)  # 登録済み一覧を最新化
-    st.session_state.pop("match_invoices", None)
+    DUI.drop_caches(st)  # 登録済み一覧を最新化
     if learned:
         st.session_state["payable_master_nonce"] = st.session_state.get("payable_master_nonce", 0) + 1
     msg = f"新規{saved}件を登録しました"
