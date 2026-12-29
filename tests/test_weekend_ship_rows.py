@@ -317,3 +317,57 @@ def test_goods_order_rule_set_writes_one_field_and_guards(monkeypatch):
         except ValueError:
             continue
         raise AssertionError(bad)
+
+
+def _register_ne(monkeypatch, bad=(), landed_after=0):
+    """商品マスタの代わり。bad の商品がある CSV は、本物と同じく全行を入れずに行番号を返す"""
+    monkeypatch.setattr(w.time, "sleep", lambda s: None)
+    master, ques, calls = {}, {}, []
+
+    class B:
+        def call(self, ep, params=None):
+            calls.append(ep)
+            if ep == "api_v1_master_goods/upload":
+                rows = [r.split(",")[0] for r in params["data"].splitlines()[1:]]
+                ng = [n for n, c in enumerate(rows, 2) if c in bad]
+                q = str(len(ques) + 1)
+                ques[q] = {"que_id": q, "que_status_id": "-1" if ng else "2", "que_message": "".join(f"{n}行目\n原価は半角数字で入力してください\n" for n in ng)}
+                if not ng:
+                    master.update({c: len(calls) + landed_after for c in rows})
+                return {"que_id": q}
+            if ep == w.QUE_EP:
+                return {"data": [ques[q] for q in [params["que_id-eq"]]]}
+            return {"data": [{"goods_id": c, "goods_name": "新", "goods_selling_price": "100"} for c, n in master.items() if n < len(calls)]}
+    return B(), calls
+
+
+def _new(code, **kw):
+    return {"syohin_code": code, "syohin_name": "新", "baika_tnk": "100", **kw}
+
+
+def test_goods_register_300_items_in_three_calls(monkeypatch):
+    """300品でも 読む・送る・読み直す の3回（2026-12-29。前は30品ごとに4回）"""
+    b, calls = _register_ne(monkeypatch)
+    out = w.job_goods_register({"items": [_new(f"a{i:04d}") for i in range(300)]}, b)
+    assert out["ok"] and len(out["results"]) == 300 and len(calls) == 3
+    with pytest.raises(ValueError):
+        w.job_goods_register({"items": [_new(f"a{i:04d}") for i in range(301)]}, b)
+
+
+def test_goods_register_asks_queue_only_when_not_landed(monkeypatch):
+    b, calls = _register_ne(monkeypatch, landed_after=1)
+    assert w.job_goods_register({"items": [_new("a1")]}, b)["ok"]
+    assert calls.count(w.QUE_EP) == 1 and len(calls) == 5
+
+
+def test_goods_register_drops_only_the_bad_page_and_resends_once(monkeypatch):
+    """1行の不備で全部が落ちても、その商品（同じページの色ごと）だけ外して送り直す"""
+    b, calls = _register_ne(monkeypatch, bad={"a2-01"})
+    out = w.job_goods_register({"items": [_new("a1"), _new("a2-01"), _new("a2-02"), _new("a3")]}, b)
+    assert {r["code"]: r["ok"] for r in out["results"]} == {"a1": True, "a2-01": False, "a2-02": False, "a3": True}
+    assert not out["ok"] and calls.count("api_v1_master_goods/upload") == 2
+    assert "3行目" in out["que"]["1"]["que_message"]
+
+
+def test_goods_register_does_not_resend_when_the_bad_row_is_unknown():
+    assert w._bad_rows({"1": [{"syohin_code": "a"}]}, {"1": {"que_status_id": "-1", "que_message": "混雑しています"}}) == set()

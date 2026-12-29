@@ -1657,7 +1657,23 @@ REGISTER_FIELDS = {"syohin_code": "goods_id", "syohin_name": "goods_name", "jan_
                    "zaiko_teisu": "goods_stock_constant", "hachu_ten": "goods_order_point"}
 # NEが登録時に必須とする列（2026-12-17 実際に送って「売価は必須です」で弾かれた）
 REGISTER_REQUIRED = ("syohin_code", "syohin_name", "baika_tnk")
-REGISTER_MAX = 30
+REGISTER_MAX = 300      # 30→300（2026-12-29）。1回の指示は品数によらず 読む1＋upload（列の組の数）＋読み直し1 なので、分けるほど回数が増える
+REGISTER_WAITS = (20, 30, 45, 60, 60, 60)      # 読み直してまだ入っていないときに、反映の状態を見る間隔（秒）
+
+
+def _bad_rows(ques, last):
+    """取り込みに失敗したアップロードのうち、NEが「16行目」のように教えた行の商品コード（純関数）。
+    行番号は見出しを1行目と数える（2026-12-25 の失敗で確認）。行が分からない失敗が1つでもあれば空を返す（送り直さない）"""
+    bad = set()
+    for que, part in ques.items():
+        if str((last.get(que) or {}).get("que_status_id")) != "-1":
+            continue
+        hit = [part[int(n) - 2]["syohin_code"] for n in re.findall(r"(\d+)行目", str(last[que].get("que_message")))
+               if 2 <= int(n) <= len(part) + 1]
+        if not hit:
+            return set()
+        bad.update(hit)
+    return bad
 
 
 def job_goods_register(job, budget):
@@ -1686,18 +1702,38 @@ def job_goods_register(job, budget):
         return {"ok": True, "dry_run": True, "csv": goods.build_csv([{k: v for k, v in i.items() if v} for i in items][:1])}
     sent = [{k: v for k, v in i.items() if v} for i in items]
     res = {}
-    for keys in {tuple(r) for r in sent}:      # 空の列は送らない（build_csv は全行同じ列を求める）
-        part = [r for r in sent if tuple(r) == keys]
-        up = budget.call("api_v1_master_goods/upload", {"data_type": "csv", "data": goods.build_csv(part), "wait_flag": "1"})
-        que, last = str(up.get("que_id") or ""), {}
-        for _ in range(20):
-            time.sleep(15)
-            rows = budget.call(QUE_EP, {"fields": "que_id,que_status_id,que_message", "que_id-eq": que}).get("data") or []
-            last = rows[0] if rows else {}
-            if str(last.get("que_status_id")) in ("2", "-1"):
+
+    def send(rows_):
+        """送って、入ったかを読み直す。全部入っていれば反映の状態は聞かない（1回減らす。2026-12-29）。
+        入っていない商品があれば、終わるまで状態を見てからもう1度読む。戻り値：(読み直した中身, {que_id: 送った行})"""
+        ques = {}
+        for keys in dict.fromkeys(tuple(r) for r in rows_):      # 空の列は送らない（build_csv は全行同じ列を求める）
+            part = [r for r in rows_ if tuple(r) == keys]
+            up = budget.call("api_v1_master_goods/upload", {"data_type": "csv", "data": goods.build_csv(part), "wait_flag": "1"})
+            ques[str(up.get("que_id") or "")] = part
+        res.update({q: {} for q in ques})
+        time.sleep(15 + len(rows_) // 10)
+        got = read()
+        if all(r["syohin_code"] in got for r in rows_):
+            res.update({q: {"que_status_id": "2", "que_message": "読み直しで確認"} for q in ques})
+            return got, ques
+        for w in REGISTER_WAITS:
+            for q in [q for q in ques if str(res[q].get("que_status_id")) not in ("2", "-1")]:
+                rows = budget.call(QUE_EP, {"fields": "que_id,que_status_id,que_message", "que_id-eq": q}).get("data") or []
+                res[q] = rows[0] if rows else {}
+            if all(str(res[q].get("que_status_id")) in ("2", "-1") for q in ques):
                 break
-        res[que] = last
-    after = read()
+            time.sleep(w)
+        return read(), ques
+
+    after, ques = send(sent)
+    bad = _bad_rows(ques, res)
+    if bad:      # NEは1行でも不備があると全行を入れない。その商品（同じページの色・サイズごと）だけ外して、1回だけ送り直す
+        pages = {c.split("-")[0] for c in bad}
+        failed = [r for q, part in ques.items() if str(res[q].get("que_status_id")) == "-1" for r in part]
+        rest = [r for r in failed if r["syohin_code"].split("-")[0] not in pages]
+        if rest:
+            after, _ = send(rest)
 
     def same(a, b):
         try:
@@ -1710,8 +1746,7 @@ def job_goods_register(job, budget):
         diff = {k: got.get(f) for k, f in REGISTER_FIELDS.items() if i[k] and not same(got.get(f), i[k])}
         results.append({"code": i["syohin_code"], "ok": bool(got) and not diff, "diff": diff,
                         "merchandise": got.get("goods_merchandise_id"), "type": got.get("goods_type_id")})
-    return {"ok": all(str(q.get("que_status_id")) == "2" for q in res.values()) and all(r["ok"] for r in results),
-            "que": res, "results": results}
+    return {"ok": all(r["ok"] for r in results), "que": res, "results": results}
 
 
 # 商品区分（goods_type_id）。0=通常 / 20=受注発注（2026-12-17 週次マスタの実データで確認）。書く列は商品一括登録の syohin_kbn
@@ -2108,8 +2143,8 @@ def run_job(job):
     jid = str(job["id"])
     kind = job.get("kind")
     budget = Budget(int(job.get("budget") or JOB_BUDGET))
-    # NE APIの内訳：処理の種類ごとに数える。ドライランは試験＝単発（lib/ne_api/budget_plan.py）
-    usage.set_caller("土日祝出荷:{}".format(kind), oneoff=True if job.get("dry_run") else None)
+    # NE APIの内訳：処理の種類ごとに数える。ドライランと、手で動かした回（oneoff）は単発（lib/ne_api/budget_plan.py）
+    usage.set_caller("土日祝出荷:{}".format(kind), oneoff=True if job.get("dry_run") or job.get("oneoff") else None)
     started = _now().isoformat(timespec="seconds")
     try:
         if kind not in JOBS:
